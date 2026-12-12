@@ -1,0 +1,15 @@
+# Build artifacts
+build/
+*.o
+*.d
+*.res
+*.dll
+*.exe
+*.zip
+
+# Editor / OS
+.vscode/
+*.user
+*.suo
+Thumbs.db
+Desktop.ini
