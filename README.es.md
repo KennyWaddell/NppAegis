@@ -1,3 +1,5 @@
+![NppAegis — Cifrado Poscuántico para Notepad++](assets/nppaegis-banner.png)
+
 # NppAegis
 
 > [English](README.md) | [Español](README.es.md)

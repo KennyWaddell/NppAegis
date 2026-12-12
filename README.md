@@ -1,3 +1,5 @@
+![NppAegis — Post-Quantum Encryption for Notepad++](assets/nppaegis-banner.png)
+
 # NppAegis
 
 > [English](README.md) | [Español](README.es.md)

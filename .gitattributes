@@ -6,3 +6,5 @@
 *.o binary
 *.res binary
 *.zip binary
+*.png binary
+*.jpg binary
