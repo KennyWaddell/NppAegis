@@ -125,9 +125,45 @@ bool writeFileUtf8(const std::wstring &path, const std::string &content) {
     return ok && written == content.size();
 }
 
-void copyTextToClipboard(HWND hOwner, const std::string &utf8) {
+void setClipboardDwordFormat(const wchar_t *fmtName, DWORD val) {
+    UINT fmt = RegisterClipboardFormatW(fmtName);
+    if (!fmt) return;
+    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD));
+    if (!hMem) return;
+    void *ptr = GlobalLock(hMem);
+    if (ptr) {
+        std::memcpy(ptr, &val, sizeof(DWORD));
+        GlobalUnlock(hMem);
+        if (!SetClipboardData(fmt, hMem)) {
+            GlobalFree(hMem);
+        }
+    } else {
+        GlobalFree(hMem);
+    }
+}
+
+UINT_PTR g_clipTimerId = 0;
+DWORD g_clipSeqToClear = 0;
+
+VOID CALLBACK ClipboardClearTimerProc(HWND, UINT, UINT_PTR idEvent, DWORD) {
+    KillTimer(nullptr, idEvent);
+    if (g_clipTimerId == idEvent) {
+        g_clipTimerId = 0;
+    }
+    if (GetClipboardSequenceNumber() == g_clipSeqToClear) {
+        if (OpenClipboard(nullptr)) {
+            EmptyClipboard();
+            CloseClipboard();
+        }
+    }
+}
+
+void copyTextToClipboard(HWND hOwner, const std::string &utf8, bool sensitive = false) {
     std::wstring w = utf8ToWide(utf8);
-    if (!OpenClipboard(hOwner)) return;
+    if (!OpenClipboard(hOwner)) {
+        wipeWide(w);
+        return;
+    }
     EmptyClipboard();
     size_t bytes = (w.size() + 1) * sizeof(wchar_t);
     HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes);
@@ -136,13 +172,55 @@ void copyTextToClipboard(HWND hOwner, const std::string &utf8) {
         if (ptr) {
             std::memcpy(ptr, w.c_str(), bytes);
             GlobalUnlock(hMem);
-            SetClipboardData(CF_UNICODETEXT, hMem);
+            if (!SetClipboardData(CF_UNICODETEXT, hMem)) {
+                GlobalFree(hMem);
+            }
         } else {
             GlobalFree(hMem);
         }
     }
+    if (sensitive) {
+        setClipboardDwordFormat(L"CanIncludeInClipboardHistory", 0);
+        setClipboardDwordFormat(L"ExcludeClipboardContentFromMonitorProcessing", 1);
+        setClipboardDwordFormat(L"CanUploadToCloudClipboard", 0);
+    }
     CloseClipboard();
     wipeWide(w);
+
+    if (sensitive) {
+        g_clipSeqToClear = GetClipboardSequenceNumber();
+        if (g_clipTimerId != 0) {
+            KillTimer(nullptr, g_clipTimerId);
+            g_clipTimerId = 0;
+        }
+        g_clipTimerId = SetTimer(nullptr, 0, 30000, ClipboardClearTimerProc);
+    }
+}
+
+void clearClipboardIfMatches(HWND hOwner, const std::string &secretUtf8) {
+    if (secretUtf8.empty() || !IsClipboardFormatAvailable(CF_UNICODETEXT)) {
+        return;
+    }
+    if (!OpenClipboard(hOwner)) {
+        return;
+    }
+    HANDLE hData = GetClipboardData(CF_UNICODETEXT);
+    bool match = false;
+    if (hData) {
+        const wchar_t *clipW = static_cast<const wchar_t *>(GlobalLock(hData));
+        if (clipW) {
+            std::wstring w(clipW);
+            GlobalUnlock(hData);
+            std::string clipUtf8 = wideToUtf8(w);
+            wipeWide(w);
+            match = (clipUtf8 == secretUtf8);
+            secureWipeString(clipUtf8);
+        }
+    }
+    if (match) {
+        EmptyClipboard();
+    }
+    CloseClipboard();
 }
 
 void togglePasswordMask(HWND hDlg, int edtId, int chkId, wchar_t origMaskChar) {
@@ -483,7 +561,9 @@ INT_PTR CALLBACK EncDecDlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam
                 } else {
                     std::string pubArmor = getDlgTextUtf8(hDlg, IDC_EDT_PQ_KEY);
                     HybridPublicKey pub;
-                    if (!importPublicKeyArmor(pubArmor, pub)) {
+                    bool pkOk = importPublicKeyArmor(pubArmor, pub);
+                    secureWipeString(pubArmor);
+                    if (!pkOk) {
                         SetCursor(oldCur);
                         secureWipeString(pwd);
                         kfDigest.wipe();
@@ -536,6 +616,9 @@ INT_PTR CALLBACK EncDecDlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam
             }
 
             SetCursor(oldCur);
+            if (cst == CryptoStatus::Ok) {
+                clearClipboardIfMatches(hDlg, pwd);
+            }
             secureWipeString(pwd);
             kfDigest.wipe();
 
@@ -719,7 +802,7 @@ INT_PTR CALLBACK GeneratorDlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lPa
         if (id == IDC_BTN_COPY) {
             std::string res = getDlgTextUtf8(hDlg, IDC_EDT_RESULT);
             if (!res.empty()) {
-                copyTextToClipboard(hDlg, res);
+                copyTextToClipboard(hDlg, res, true);
                 secureWipeString(res);
             }
             return TRUE;
@@ -861,6 +944,9 @@ INT_PTR CALLBACK KeyMgrDlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam
                 cst = exportPrivateKeyArmorWithDigest(pair, pwd, kfPtr, st->cfg->argonProfile, privArmor);
             }
             SetCursor(oldCur);
+            if (cst == CryptoStatus::Ok) {
+                clearClipboardIfMatches(hDlg, pwd);
+            }
             secureWipeString(pwd);
             kfDigest.wipe();
 
@@ -883,7 +969,7 @@ INT_PTR CALLBACK KeyMgrDlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam
         if (id == IDC_BTN_COPY_PRIV) {
             std::string s = getDlgTextUtf8(hDlg, IDC_EDT_PRIVKEY);
             if (!s.empty()) {
-                copyTextToClipboard(hDlg, s);
+                copyTextToClipboard(hDlg, s, true);
                 secureWipeString(s);
             }
             return TRUE;
@@ -892,7 +978,9 @@ INT_PTR CALLBACK KeyMgrDlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam
             std::string s = getDlgTextUtf8(hDlg, IDC_EDT_PUBKEY);
             std::wstring path;
             if (!s.empty() && browseSaveFile(hDlg, L"Public Key (*.pub;*.txt)\0*.pub;*.txt\0", L"pub", path)) {
-                writeFileUtf8(path, s);
+                if (!writeFileUtf8(path, s)) {
+                    MessageBoxW(hDlg, tr(lang, StrId::ErrFileWrite), L"NppAegis", MB_OK | MB_ICONERROR);
+                }
             }
             return TRUE;
         }
@@ -900,7 +988,9 @@ INT_PTR CALLBACK KeyMgrDlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam
             std::string s = getDlgTextUtf8(hDlg, IDC_EDT_PRIVKEY);
             std::wstring path;
             if (!s.empty() && browseSaveFile(hDlg, L"Private Key (*.key;*.txt)\0*.key;*.txt\0", L"key", path)) {
-                writeFileUtf8(path, s);
+                if (!writeFileUtf8(path, s)) {
+                    MessageBoxW(hDlg, tr(lang, StrId::ErrFileWrite), L"NppAegis", MB_OK | MB_ICONERROR);
+                }
             }
             secureWipeString(s);
             return TRUE;
@@ -1168,6 +1258,13 @@ void showHashDialog(
 bool showPreferencesDialog(HINSTANCE hInst, HWND hParent, AegisConfig &cfg, const std::wstring &configDir) {
     PrefState st{ &cfg, &configDir };
     return DialogBoxParamW(hInst, MAKEINTRESOURCEW(IDD_PREFERENCES), hParent, PrefDlgProc, reinterpret_cast<LPARAM>(&st)) == IDOK;
+}
+
+void clearClipboardTimer() {
+    if (g_clipTimerId != 0) {
+        KillTimer(nullptr, g_clipTimerId);
+        g_clipTimerId = 0;
+    }
 }
 
 } // namespace aegis

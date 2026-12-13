@@ -24,7 +24,13 @@ bool g_nppReady = false;
 bool g_inAutoDecrypt = false;
 bool g_inBeforeSave = false;
 bool g_inAutoLock = false;
+int g_modalDepth = 0;
 HWND g_watcherHwnd = nullptr;
+
+struct ModalScope {
+    ModalScope() { ++g_modalDepth; }
+    ~ModalScope() { --g_modalDepth; }
+};
 bool g_watcherClassRegistered = false;
 const wchar_t WATCHER_CLASS_NAME[] = L"NppAegisSessionWatcherClass";
 constexpr UINT_PTR TIMER_IDLE_LOCK_ID = 1;
@@ -72,18 +78,17 @@ bool getTargetText(HWND hSci, bool &outHasSelection, std::string &outText) {
     }
 
     outHasSelection = false;
-    Sci_Position docLen = static_cast<Sci_Position>(SendMessageW(hSci, SCI_GETLENGTH, 0, 0));
-    if (docLen <= 0) {
-        return false;
-    }
-    std::vector<char> buf(static_cast<size_t>(docLen) + 1, '\0');
-    SendMessageW(hSci, SCI_GETTEXT, static_cast<WPARAM>(docLen + 1), reinterpret_cast<LPARAM>(buf.data()));
-    outText.assign(buf.data(), static_cast<size_t>(docLen));
-    aegis::secureWipe(buf.data(), buf.size());
-    return !outText.empty();
+    return readFullDocument(hSci, outText);
+}
+
+void setSciReadOnly(HWND hSci, bool ro) {
+    SendMessageW(hSci, SCI_SETREADONLY, ro ? 1 : 0, 0);
 }
 
 void replaceTargetText(HWND hSci, bool hasSelection, const std::string &newText, bool purgeUndo) {
+    if (SendMessageW(hSci, SCI_GETREADONLY, 0, 0) != 0) {
+        setSciReadOnly(hSci, false);
+    }
     SendMessageW(hSci, SCI_BEGINUNDOACTION, 0, 0);
     if (hasSelection) {
         SendMessageW(hSci, SCI_REPLACESEL, 0, reinterpret_cast<LPARAM>(newText.c_str()));
@@ -193,6 +198,7 @@ void saveCurrentIfExistsOnDisk() {
 }
 
 void cmdEncrypt() {
+    ModalScope modalGuard;
     HWND hSci = getCurrentScintilla();
     bool hasSel = false;
     std::string plain;
@@ -217,6 +223,7 @@ void cmdEncrypt() {
         if (!hasSel) {
             uptr_t curBuf = static_cast<uptr_t>(SendMessageW(g_nppData._nppHandle, NPPM_GETCURRENTBUFFERID, 0, 0));
             g_bufferCreds[curBuf] = std::move(creds);
+            setSciReadOnly(hSci, true);
             saveCurrentIfExistsOnDisk();
         }
         creds.wipe();
@@ -243,6 +250,7 @@ bool lockCurrentSciBuffer(HWND hSci, const aegis::SessionCredentials &creds, boo
         } else {
             replaceTargetText(hSci, false, armor, g_cfg.purgeUndoAfterEncrypt);
             aegis::secureWipeString(armor);
+            setSciReadOnly(hSci, true);
             saveCurrentIfExistsOnDisk();
         }
     } else {
@@ -252,6 +260,7 @@ bool lockCurrentSciBuffer(HWND hSci, const aegis::SessionCredentials &creds, boo
 }
 
 void cmdLockNow() {
+    ModalScope modalGuard;
     uptr_t curBuf = static_cast<uptr_t>(SendMessageW(g_nppData._nppHandle, NPPM_GETCURRENTBUFFERID, 0, 0));
     auto credIt = g_bufferCreds.find(curBuf);
     if (credIt == g_bufferCreds.end()) {
@@ -326,7 +335,7 @@ LRESULT CALLBACK WatcherWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         }
         return TRUE;
     case WM_TIMER:
-        if (wParam == TIMER_IDLE_LOCK_ID && g_cfg.autoLockMinutes > 0 && !g_bufferCreds.empty()) {
+        if (wParam == TIMER_IDLE_LOCK_ID && g_modalDepth == 0 && g_cfg.autoLockMinutes > 0 && !g_bufferCreds.empty()) {
             LASTINPUTINFO lii{};
             lii.cbSize = sizeof(lii);
             if (GetLastInputInfo(&lii)) {
@@ -380,7 +389,18 @@ void destroySessionWatcher() {
     }
 }
 
+bool isDocumentArmored(HWND hSci) {
+    std::string cur;
+    if (!readFullDocument(hSci, cur)) {
+        return false;
+    }
+    bool valid = aegis::inspectArmored(cur).valid;
+    aegis::secureWipeString(cur);
+    return valid;
+}
+
 void cmdDecrypt() {
+    ModalScope modalGuard;
     HWND hSci = getCurrentScintilla();
     bool hasSel = false;
     std::string cipher;
@@ -395,6 +415,7 @@ void cmdDecrypt() {
         replaceTargetText(hSci, hasSel, plain, false);
         aegis::secureWipeString(plain);
         if (!hasSel) {
+            setSciReadOnly(hSci, false);
             uptr_t curBuf = static_cast<uptr_t>(SendMessageW(g_nppData._nppHandle, NPPM_GETCURRENTBUFFERID, 0, 0));
             g_bufferCreds[curBuf] = std::move(creds);
         }
@@ -403,25 +424,38 @@ void cmdDecrypt() {
 }
 
 void cmdGenerator() {
+    ModalScope modalGuard;
     HWND hSci = getCurrentScintilla();
-    aegis::showGeneratorDialog(g_hInst, g_nppData._nppHandle, g_cfg, g_configDir, [hSci](const std::string &s) {
+    uptr_t curBuf = static_cast<uptr_t>(SendMessageW(g_nppData._nppHandle, NPPM_GETCURRENTBUFFERID, 0, 0));
+    bool wasUnlocked = (g_bufferCreds.find(curBuf) != g_bufferCreds.end());
+    aegis::showGeneratorDialog(g_hInst, g_nppData._nppHandle, g_cfg, g_configDir, [hSci, wasUnlocked](const std::string &s) {
+        if (wasUnlocked && isDocumentArmored(hSci)) {
+            return; // Document was auto-locked (e.g. Win+L) while dialog was open; avoid corrupting ciphertext.
+        }
         insertAtCursor(hSci, s);
     });
 }
 
 void cmdKeyManager() {
+    ModalScope modalGuard;
     aegis::showKeyManagerDialog(g_hInst, g_nppData._nppHandle, g_cfg, g_configDir);
 }
 
 void cmdHash() {
+    ModalScope modalGuard;
     HWND hSci = getCurrentScintilla();
+    uptr_t curBuf = static_cast<uptr_t>(SendMessageW(g_nppData._nppHandle, NPPM_GETCURRENTBUFFERID, 0, 0));
+    bool wasUnlocked = (g_bufferCreds.find(curBuf) != g_bufferCreds.end());
     bool hasSel = false;
     std::string target;
     if (!getTargetText(hSci, hasSel, target)) {
         MessageBoxW(g_nppData._nppHandle, aegis::tr(g_cfg.language, aegis::StrId::ErrNoText), L"NppAegis", MB_OK | MB_ICONINFORMATION);
         return;
     }
-    aegis::showHashDialog(g_hInst, g_nppData._nppHandle, g_cfg, target, [hSci](const std::string &hex) {
+    aegis::showHashDialog(g_hInst, g_nppData._nppHandle, g_cfg, target, [hSci, wasUnlocked](const std::string &hex) {
+        if (wasUnlocked && isDocumentArmored(hSci)) {
+            return;
+        }
         insertAtCursor(hSci, hex);
     });
     aegis::secureWipeString(target);
@@ -430,6 +464,7 @@ void cmdHash() {
 void refreshMenuLabels();
 
 void cmdPreferences() {
+    ModalScope modalGuard;
     aegis::Language prevLang = g_cfg.language;
     if (aegis::showPreferencesDialog(g_hInst, g_nppData._nppHandle, g_cfg, g_configDir)) {
         if (g_cfg.language != prevLang) {
@@ -439,6 +474,7 @@ void cmdPreferences() {
 }
 
 void cmdAbout() {
+    ModalScope modalGuard;
     MessageBoxW(
         g_nppData._nppHandle,
         aegis::tr(g_cfg.language, aegis::StrId::AboutBody),
@@ -493,27 +529,38 @@ void refreshMenuLabels() {
 }
 
 void tryAutoDecryptActiveBuffer(uptr_t bufferId) {
-    if (!g_nppReady || !g_cfg.autoDecryptOnOpen || g_inAutoDecrypt) {
+    if (!g_nppReady || g_inAutoDecrypt) {
         return;
     }
+    HWND hSci = getCurrentScintilla();
     auto it = g_pendingAutoDecryptBuffers.find(bufferId);
     if (it == g_pendingAutoDecryptBuffers.end()) {
+        if (isDocumentArmored(hSci)) {
+            setSciReadOnly(hSci, true);
+        }
         return;
     }
     g_pendingAutoDecryptBuffers.erase(it);
 
     g_inAutoDecrypt = true;
-    HWND hSci = getCurrentScintilla();
     std::string docText;
     if (readFullDocument(hSci, docText) && docText.size() >= 64 && docText.size() <= 64u * 1024u * 1024u) {
         if (aegis::inspectArmored(docText).valid) {
-            std::string plain;
-            aegis::SessionCredentials creds;
-            if (aegis::showDecryptDialog(g_hInst, g_nppData._nppHandle, g_cfg, g_configDir, docText, plain, &creds)) {
-                replaceTargetText(hSci, false, plain, false);
-                aegis::secureWipeString(plain);
-                g_bufferCreds[bufferId] = std::move(creds);
-                creds.wipe();
+            bool unlocked = false;
+            if (g_cfg.autoDecryptOnOpen) {
+                std::string plain;
+                aegis::SessionCredentials creds;
+                if (aegis::showDecryptDialog(g_hInst, g_nppData._nppHandle, g_cfg, g_configDir, docText, plain, &creds)) {
+                    replaceTargetText(hSci, false, plain, false);
+                    aegis::secureWipeString(plain);
+                    setSciReadOnly(hSci, false);
+                    g_bufferCreds[bufferId] = std::move(creds);
+                    creds.wipe();
+                    unlocked = true;
+                }
+            }
+            if (!unlocked) {
+                setSciReadOnly(hSci, true);
             }
         }
     }
@@ -627,6 +674,7 @@ extern "C" __declspec(dllexport) void beNotified(SCNotification *notifyCode) {
 
                 if (cst == aegis::CryptoStatus::Ok) {
                     replaceTargetText(hSci, false, armor, g_cfg.purgeUndoAfterEncrypt);
+                    setSciReadOnly(hSci, true);
                 } else {
                     MessageBoxW(
                         g_nppData._nppHandle,
@@ -648,6 +696,7 @@ extern "C" __declspec(dllexport) void beNotified(SCNotification *notifyCode) {
     }
 
     if (notifyCode->nmhdr.code == NPPN_SHUTDOWN) {
+        aegis::clearClipboardTimer();
         destroySessionWatcher();
         for (auto &kv : g_bufferCreds) {
             kv.second.wipe();

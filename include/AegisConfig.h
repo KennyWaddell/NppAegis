@@ -10,7 +10,7 @@ namespace aegis {
 struct AegisConfig {
     Language language = Language::Spanish;
     ArgonProfile argonProfile = ArgonProfile::Standard;
-    bool compressLongText = true;
+    bool compressLongText = false;
     bool purgeUndoAfterEncrypt = true;
     bool autoDecryptOnOpen = true;
     bool showBackupWarning = true;

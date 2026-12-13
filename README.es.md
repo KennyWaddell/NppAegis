@@ -13,7 +13,8 @@ Pensado para proteger notas privadas, ideas y documentos cotidianos en reposo (e
 ## Alcance y Modelo de Amenaza (Qué cubre y qué NO)
 - **Lo que SÍ cubre:** Confidencialidad e integridad de archivos en reposo mediante cifrado autenticado (`XChaCha20-Poly1305`, 256-bit), derivación `Argon2id` + *Keyfile* opcional, y modo asimétrico híbrido `ML-KEM-1024 + X25519`. Evita ataques de *bit-flipping*, algoritmos rotos (`DES`, `RC4`, `MD5`, `ECB`) y accesos casuales sin la clave.
 - **Lo que NO cubre:** `NppAegis` se ejecuta dentro del proceso de Notepad++. Mientras un documento esté **descifrado y abierto**, Scintilla mantiene el texto plano en su propio buffer en el heap estándar paginable de Windows. **No** protege frente a malware activo en el equipo, *keyloggers*, volcados de RAM (*memory dumps*) o hibernación mientras está desbloqueado, ni frente a respaldos en texto plano de Notepad++ si los dejas activos. Además, si sobrescribes un archivo que ya existía guardado en claro en disco, el *wear-leveling* del SSD, NTFS o *Shadow Copies* pueden conservar sectores antiguos sin cifrar (para notas sensibles, cifra antes de guardar en disco por primera vez).
-- Para reducir la exposición en sesión, usa **Complementos → NppAegis → Bloquear ahora** al terminar de editar y desactiva el respaldo periódico de Notepad++.
+- **Diseño portable (¿por qué NO DPAPI / TPM?):** Las notas y llaves privadas exportadas usan cifrado portable (`Argon2id + XChaCha20-Poly1305`) en lugar de atarse a Windows DPAPI o al chip TPM de un PC concreto, evitando perder tus archivos si formateas Windows, cambias de disco o migras tus copias a otro equipo.
+- **Sin control sobre historial previo en la nube:** Guardar `.aegis` en la nube protege el contenido en reposo, pero si subiste un borrador en claro *antes* de cifrarlo, las revisiones antiguas siguen en el historial del proveedor hasta que las borres allí.
 
 ---
 
@@ -26,7 +27,7 @@ Pensado para proteger notas privadas, ideas y documentos cotidianos en reposo (e
   - Límites anti-DoS y validación estricta al leer cabeceras externas: máximo `256 MiB`, `16` pasadas y `8` carriles (`memKiB >= 8 * lanes`), rechazo de bits reservados desconocidos en `Flags`, y verificación cruzada de `OrigLen` cuando no hay compresión.
 - **Cifrado asimétrico híbrido poscuántico:** `ML-KEM-1024` (NIST FIPS 203) + `X25519` combinados mediante `BLAKE2b-256` (`NppAegis-PQ-Hybrid-v2`). Las llaves privadas exportadas se cifran en reposo con `Argon2id` + `XChaCha20-Poly1305`.
 - **Cualquier extensión soportada:** `NppAegis` busca `-----BEGIN NPPAEGIS ENCRYPTED-----` en el contenido del editor sin depender de la extensión del archivo. Puedes usar `.txt`, `.aegis`, `.md` o la que prefieras (se sugiere **`.aegis`** si quieres identificar rápido tus notas cifradas).
-- **Compresión opcional (`miniz`):** DEFLATE se ejecuta solo si la casilla está marcada, el texto supera **5 MiB** y el resultado comprimido es menor que el original (tope de documento/descompresión: `64 MiB`). Desactívala si sincronizas ediciones parciales en repositorios observables para evitar filtración por variación de tamaño.
+- **Compresión opcional (`miniz`, desactivada por defecto):** Viene desactivada de serie (`compressLongText = false`) para evitar fugas por variación de tamaño en documentos editados. Si se marca manualmente, DEFLATE solo se ejecuta cuando el texto alcanza **5 MiB** y el resultado comprimido es menor que el original (tope de documento/descompresión: `64 MiB`).
 - **Flujo en Notepad++ y Auto-bloqueo:**
   - Autodetección opcional al abrir archivos cifrados (`NPPN_FILEOPENED` / `NPPN_BUFFERACTIVATED`).
   - Re-cifrado automático en **Ctrl+S** y **Guardar todo** usando las credenciales de la pestaña en sesión (borradas al pulsar *Bloquear ahora*, auto-bloqueo, cerrar pestaña o cerrar Notepad++).
@@ -95,14 +96,14 @@ Todos los enteros multibyte están en *little-endian* (`uint32_t`).
 8. `Acerca de NppAegis...`
 
 ## Instalación (x64)
-1. Copia `build/NppAegis.dll` a `C:\Program Files\Notepad++\plugins\NppAegis\NppAegis.dll`.
-2. Reinicia Notepad++.
+- **Instalación rápida:** Ejecuta [`install.bat`](install.bat) (pide permisos de Administrador automáticamente, copia `NppAegis.dll` a `C:\Program Files\Notepad++\plugins\NppAegis\NppAegis.dll` y muestra su hash SHA-256; ejecuta `install.bat /uninstall` para desinstalar).
+- **Instalación manual:** Copia `build/NppAegis.dll` a `C:\Program Files\Notepad++\plugins\NppAegis\NppAegis.dll` y reinicia Notepad++.
 
 > **Importante:** Para evitar copias temporales en texto plano en `%AppData%\Notepad++\backup\`, desactiva *Configuración → Preferencias → Respaldo → Activar instantánea de sesión y respaldo periódico*. Al cifrar por primera vez, `NppAegis` revisa `config.xml` y te avisa si sigue activo.
 
 > **Nota sobre sistemas operativos:** Aunque la DLL apunta a la ABI Win32 x64 desde Windows 7 (`_WIN32_WINNT=0x0601`), se recomienda usar un sistema con soporte de seguridad vigente (Windows 10 / 11).
 
-## Compilación y pruebas desde código fuente
+## Compilación, CI y Fuzzing continuo
 Requisitos:
 - [w64devkit](https://github.com/skeeto/w64devkit) (x64, MinGW-w64 GCC + GNU Make) en `C:\w64devkit`.
 - Notepad++ 64-bit (v8.3+).
@@ -113,17 +114,21 @@ make
 make test
 ```
 
-`make test` ejecuta pruebas unitarias, vectores conocidos KAT (`SHA3-256`, `BLAKE2b-256`, separación de dominio `NppAegis-Sym-v2`, enlace `ML-KEM-1024 + X25519`), compatibilidad con `AEGIS1`, rechazo estricto de cabecera/flags y un *fuzzing* determinista de 10,000 mutaciones sobre el parser y Base64.
+- **Pruebas locales (`make test`):** Ejecuta pruebas unitarias, vectores KAT (`SHA3-256`, `BLAKE2b-256`, separación `NppAegis-Sym-v2`, enlace `ML-KEM-1024 + X25519`), compatibilidad `AEGIS1`, rechazo estricto de cabecera/flags y un *fuzzing* de regresión determinista de 10,000 mutaciones.
+- **GitHub Actions CI ([`ci.yml`](.github/workflows/ci.yml)):** Recompila `NppAegis.dll` en `windows-latest`, ejecuta `make test`, verifica flags de endurecimiento e importaciones DLL y publica los checksums SHA-256.
+- **Fuzzing continuo ([`fuzz.yml`](.github/workflows/fuzz.yml)):** Compila [`tests/fuzz_parser.cpp`](tests/fuzz_parser.cpp) con Clang `libFuzzer` + AddressSanitizer/UBSan en Linux y lanza millones de mutaciones sobre Base64, cabeceras y llaves en cada cambio criptográfico, PR y de forma semanal.
 
-## Contribuciones y Seguridad
+## Contribuciones, Seguridad y Changelog
 ¡Las contribuciones, reportes de fallos, propuestas, traducciones y Pull Requests son bienvenidos!
 - Lee [CONTRIBUTING.md](CONTRIBUTING.md) antes de abrir un *issue* o enviar un *Pull Request*.
 - ¿Encontraste un fallo de seguridad? Repórtalo de forma responsable siguiendo [SECURITY.md](SECURITY.md).
+- Historial de cambios: [CHANGELOG.md](CHANGELOG.md).
 
-## Librerías de terceros incluidas
+## Librerías de terceros incluidas (`third_party/`)
+Todas las librerías criptográficas y de compresión están incluidas directamente dentro de `third_party/` (cero descargas de gestores externos al compilar):
 - **Monocypher** (`BSD-2-Clause` / `CC0-1.0`)
 - **PQClean ML-KEM-1024 & FIPS 202** (`CC0-1.0`)
-- **miniz** (`MIT`)
+- **miniz 3.1.2** (`MIT` / Unlicense)
 - **BIP-39 Wordlists (EN/ES)** (`MIT`)
 - **Notepad++ Plugin Template headers** (`GPL-3.0`)
 

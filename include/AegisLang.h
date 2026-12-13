@@ -83,7 +83,6 @@ enum class StrId : uint16_t {
     LblPrivateKeyEnc,
     BtnSavePub,
     BtnSavePriv,
-    BtnLoadPriv,
 
     // Hash dialog
     TitleHash,
@@ -112,6 +111,7 @@ enum class StrId : uint16_t {
     ErrInvalidFormat,
     ErrInvalidKey,
     ErrKeyfileRead,
+    ErrFileWrite,
     ErrWordlistLoad,
     ErrNoCharset,
     ErrNotUnlocked,
@@ -119,7 +119,6 @@ enum class StrId : uint16_t {
     ErrGeneric,
     MsgBackupWarning,
     MsgSaveEncryptNotice,
-    MsgCopied,
     MsgKeypairReady,
     MsgNeedKeyfileHint,
 

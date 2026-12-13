@@ -40,6 +40,7 @@ make test
    - Maintain backward compatibility when reading older envelopes (`AEGIS1`) alongside `AEGIS2`.
    - Validate all untrusted lengths, flags, and bounds before allocating memory.
    - Compile with `-Wall -Wextra` cleanly (zero new warnings) and pass `make test`.
-4. **Keep PRs Focused:** One clear purpose per Pull Request using the [PR template](.github/PULL_REQUEST_TEMPLATE.md).
+4. **Keep PRs Focused & Verify CI:** One clear purpose per Pull Request using the [PR template](.github/PULL_REQUEST_TEMPLATE.md). All PRs run [ci.yml](.github/workflows/ci.yml) (MinGW-w64 build + `make test`) and crypto PRs run [fuzz.yml](.github/workflows/fuzz.yml) (`libFuzzer` + ASan/UBSan).
+5. **Changelog:** Add a concise entry to [CHANGELOG.md](CHANGELOG.md) when introducing user-visible changes.
 
 Thank you for helping improve **NppAegis**! / ¡Gracias por ayudar a mejorar **NppAegis**!

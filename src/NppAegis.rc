@@ -27,7 +27,7 @@ BEGIN
     PUSHBUTTON      "Clear", IDC_BTN_CLEAR_KF, 258, 81, 42, 15, WS_TABSTOP
 
     LTEXT           "Argon2id:", IDC_LBL_ARGON, 10, 106, 70, 10
-    COMBOBOX        IDC_CBO_ARGON, 85, 104, 130, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    COMBOBOX        IDC_CBO_ARGON, 85, 104, 130, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
 
     LTEXT           "PQ Key:", IDC_LBL_PQ_KEY, 10, 126, 200, 10
     PUSHBUTTON      "Browse...", IDC_BTN_BROWSE_PQ, 250, 123, 50, 14, WS_TABSTOP
@@ -63,7 +63,7 @@ BEGIN
     EDITTEXT        IDC_EDT_SEP, 175, 80, 30, 14, ES_AUTOHSCROLL | WS_TABSTOP
 
     LTEXT           "Wordlist:", IDC_LBL_WORDLIST, 10, 104, 55, 10
-    COMBOBOX        IDC_CBO_WORDLIST, 65, 102, 235, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    COMBOBOX        IDC_CBO_WORDLIST, 65, 102, 235, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     EDITTEXT        IDC_EDT_CUSTOM_WL, 65, 120, 180, 14, ES_AUTOHSCROLL | ES_READONLY | WS_TABSTOP
     PUSHBUTTON      "Browse...", IDC_BTN_BROWSE_WL, 250, 119, 50, 15, WS_TABSTOP
 
@@ -146,10 +146,10 @@ BEGIN
     COMBOBOX        IDC_CBO_LANG, 105, 10, 185, 50, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
 
     LTEXT           "Argon2id:", IDC_LBL_ARGON, 10, 34, 85, 10
-    COMBOBOX        IDC_CBO_ARGON, 105, 32, 185, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    COMBOBOX        IDC_CBO_ARGON, 105, 32, 185, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
 
     LTEXT           "Auto-lock:", IDC_LBL_AUTOLOCK, 10, 56, 85, 10
-    COMBOBOX        IDC_CBO_AUTOLOCK, 105, 54, 185, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    COMBOBOX        IDC_CBO_AUTOLOCK, 105, 54, 185, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
 
     AUTOCHECKBOX    "Compress long text", IDC_CHK_COMPRESS, 10, 78, 280, 11, WS_TABSTOP
     AUTOCHECKBOX    "Purge Undo history", IDC_CHK_PURGE_UNDO, 10, 94, 280, 11, WS_TABSTOP
@@ -164,8 +164,8 @@ END
 
 // Version Info
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION     1,0,0,0
-PRODUCTVERSION  1,0,0,0
+FILEVERSION     1,1,0,0
+PRODUCTVERSION  1,1,0,0
 FILEFLAGSMASK   0x3fL
 FILEFLAGS       0x0L
 FILEOS          VOS__WINDOWS32
@@ -178,12 +178,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName",      "Kenny Waddell (https://github.com/KennyWaddell)"
             VALUE "FileDescription",  "NppAegis - Post-Quantum Encryption Plugin for Notepad++ (x64)"
-            VALUE "FileVersion",      "1.0.0.0"
+            VALUE "FileVersion",      "1.1.0.0"
             VALUE "InternalName",     "NppAegis.dll"
             VALUE "LegalCopyright",   "Copyright (C) 2026 Kenny Waddell"
             VALUE "OriginalFilename", "NppAegis.dll"
             VALUE "ProductName",      "NppAegis"
-            VALUE "ProductVersion",   "1.0.0.0"
+            VALUE "ProductVersion",   "1.1.0.0"
         END
     END
     BLOCK "VarFileInfo"

@@ -84,7 +84,6 @@ constexpr LangEntry TABLE[] = {
     { L"Llave privada cifrada (proteger con contrase\u00f1a):", L"Encrypted private key (password-protected):" },
     { L"Guardar p\u00fablica...",       L"Save public..." },
     { L"Guardar privada...",            L"Save private..." },
-    { L"Cargar privada...",             L"Load private..." },
 
     // Hash
     { L"NppAegis \u2014 Hash Criptogr\u00e1fico", L"NppAegis \u2014 Cryptographic Hash" },
@@ -105,13 +104,13 @@ constexpr LangEntry TABLE[] = {
 
     // About
     { L"Acerca de NppAegis",            L"About NppAegis" },
-    { L"NppAegis 1.0.0 (x64)\r\n"
+    { L"NppAegis 1.1.0 (x64)\r\n"
       L"Cifrado poscu\u00e1ntico moderno para Notepad++\r\n\r\n"
       L"Criptograf\u00eda: Argon2id + XChaCha20-Poly1305 + ML-KEM-1024 (FIPS 203) + X25519 + BLAKE2b + SHA-3\r\n"
       L"Generador CSPRNG: Windows BCryptGenRandom\r\n\r\n"
       L"Creado por: Kenny Waddell\r\n"
       L"GitHub: https://github.com/KennyWaddell",
-      L"NppAegis 1.0.0 (x64)\r\n"
+      L"NppAegis 1.1.0 (x64)\r\n"
       L"Modern post-quantum encryption for Notepad++\r\n\r\n"
       L"Cryptography: Argon2id + XChaCha20-Poly1305 + ML-KEM-1024 (FIPS 203) + X25519 + BLAKE2b + SHA-3\r\n"
       L"CSPRNG Generator: Windows BCryptGenRandom\r\n\r\n"
@@ -126,6 +125,7 @@ constexpr LangEntry TABLE[] = {
     { L"El texto no contiene un bloque NPPAEGIS v\u00e1lido.", L"The text does not contain a valid NPPAEGIS block." },
     { L"Llave p\u00fablica o privada inv\u00e1lida.", L"Invalid public or private key." },
     { L"No se pudo leer el archivo keyfile.", L"Could not read the keyfile." },
+    { L"No se pudo guardar el archivo en el disco.", L"Could not write the file to disk." },
     { L"No se pudo cargar el diccionario personalizado (m\u00ednimo 2 palabras).", L"Could not load custom wordlist (minimum 2 words)." },
     { L"Selecciona al menos un tipo de car\u00e1cter.", L"Select at least one character type." },
     { L"Esta pesta\u00f1a no tiene una sesi\u00f3n activa; usa Cifrar...", L"This tab has no active session; use Encrypt..." },
@@ -135,7 +135,6 @@ constexpr LangEntry TABLE[] = {
       L"Privacy notice:\r\nNotepad++ has a feature called 'Session snapshot and periodic backup' that writes temporary plaintext to disk.\r\nIf you handle sensitive data, we recommend disabling it in:\r\nSettings -> Preferences -> Backup." },
     { L"Este archivo fue desbloqueado con NppAegis.\r\n\r\n\u00bfQuieres cifrar los nuevos datos antes de guardar?\r\nA partir de ahora, al pulsar Ctrl+S en un archivo desbloqueado, se cifrar\u00e1 autom\u00e1ticamente con la misma contrase\u00f1a y keyfile antes de escribirlo en el disco.\r\n\r\n(Este aviso aparece una sola vez).",
       L"This file was unlocked with NppAegis.\r\n\r\nDo you want to encrypt the new data before saving?\r\nFrom now on, when pressing Ctrl+S on an unlocked file, it will automatically re-encrypt with the same password and keyfile before writing to disk.\r\n\r\n(This notice appears only once)." },
-    { L"Copiado al portapapeles.",      L"Copied to clipboard." },
     { L"Par de llaves poscu\u00e1nticas generado correctamente.", L"Post-quantum keypair generated successfully." },
     { L"Este bloque cifrado requiere el mismo Keyfile usado al cifrar.", L"This encrypted block requires the same Keyfile used during encryption." }
 };

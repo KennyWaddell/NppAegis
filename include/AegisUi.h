@@ -82,4 +82,6 @@ bool showPreferencesDialog(
     const std::wstring &configDir
 );
 
+void clearClipboardTimer();
+
 } // namespace aegis

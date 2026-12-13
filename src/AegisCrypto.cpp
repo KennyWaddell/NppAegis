@@ -1,7 +1,12 @@
 #include "AegisCrypto.h"
 
+#ifdef _WIN32
 #include <windows.h>
 #include <bcrypt.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <cctype>
@@ -61,6 +66,16 @@ inline uint32_t readU32LE(const uint8_t *p) {
            (static_cast<uint32_t>(p[1]) << 8) |
            (static_cast<uint32_t>(p[2]) << 16) |
            (static_cast<uint32_t>(p[3]) << 24);
+}
+
+inline const uint8_t *safeConstPtr(const uint8_t *p, size_t len) {
+    static const uint8_t DUMMY_BYTE = 0;
+    return (p != nullptr && len > 0) ? p : &DUMMY_BYTE;
+}
+
+inline uint8_t *safeMutPtr(std::vector<uint8_t> &v) {
+    static uint8_t dummyByte = 0;
+    return v.empty() ? &dummyByte : v.data();
 }
 
 void argonParams(ArgonProfile profile, uint32_t &memKiB, uint32_t &iters) {
@@ -160,16 +175,20 @@ struct LockedSecretGuard {
     bool locked = false;
 
     LockedSecretGuard(void *p, size_t n) : ptr(p), len(n) {
+#ifdef _WIN32
         if (ptr && len > 0) {
             locked = (VirtualLock(ptr, len) != FALSE);
         }
+#endif
     }
     ~LockedSecretGuard() {
         if (ptr && len > 0) {
             secureWipe(ptr, len);
+#ifdef _WIN32
             if (locked) {
                 VirtualUnlock(ptr, len);
             }
+#endif
         }
     }
 };
@@ -335,6 +354,12 @@ bool decodeEnvelopeHeader(
     if (!info.compressed && cipherLen != origLen) {
         return false;
     }
+    if (cipherLen > MAX_DECOMPRESS_LEN + 1024u) {
+        return false;
+    }
+    if (info.compressed && (origLen == 0 || cipherLen == 0)) {
+        return false;
+    }
     cipherPtr = raw.data() + headerLen;
     macPtr = raw.data() + headerLen + cipherLen;
     info.valid = true;
@@ -388,7 +413,7 @@ CryptoStatus lockRawEnvelope(
         nonce,
         header.data(),
         header.size(),
-        payload.data(),
+        safeConstPtr(payload.data(), payload.size()),
         payload.size()
     );
 
@@ -416,7 +441,7 @@ CryptoStatus finishDecryptPayload(
     }
     outPlain.resize(origLen);
     mz_ulong destLen = origLen;
-    int rc = mz_uncompress(outPlain.data(), &destLen, decrypted.data(), static_cast<mz_ulong>(decrypted.size()));
+    int rc = mz_uncompress(safeMutPtr(outPlain), &destLen, safeConstPtr(decrypted.data(), decrypted.size()), static_cast<mz_ulong>(decrypted.size()));
     if (rc != MZ_OK || destLen != origLen) {
         secureWipeBytes(outPlain);
         outPlain.clear();
@@ -444,15 +469,23 @@ KeyfileDigest::~KeyfileDigest() {
 
 void KeyfileDigest::wipe() {
     secureWipe(hash64, sizeof(hash64));
+#ifdef _WIN32
     if (locked) {
         VirtualUnlock(hash64, sizeof(hash64));
         locked = false;
     }
+#else
+    locked = false;
+#endif
     present = false;
 }
 
 bool computeKeyfileDigestFromFile(const std::wstring &filePath, KeyfileDigest &outDigest) {
     outDigest.wipe();
+#ifndef _WIN32
+    (void)filePath;
+    return false;
+#else
     if (filePath.empty()) {
         return false;
     }
@@ -498,12 +531,15 @@ bool computeKeyfileDigestFromFile(const std::wstring &filePath, KeyfileDigest &o
     outDigest.locked = (VirtualLock(outDigest.hash64, sizeof(outDigest.hash64)) != FALSE);
     outDigest.present = true;
     return true;
+#endif
 }
 
 void secureWipe(void *ptr, size_t len) {
     if (ptr && len > 0) {
         crypto_wipe(ptr, len);
+#ifdef _WIN32
         SecureZeroMemory(ptr, len);
+#endif
     }
 }
 
@@ -523,8 +559,24 @@ bool randomBytes(uint8_t *out, size_t len) {
     if (len == 0) {
         return true;
     }
+#ifdef _WIN32
     NTSTATUS st = BCryptGenRandom(NULL, out, static_cast<ULONG>(len), BCRYPT_USE_SYSTEM_PREFERRED_RNG);
     return st >= 0;
+#else
+    int fd = open("/dev/urandom", O_RDONLY);
+    if (fd < 0) return false;
+    size_t done = 0;
+    while (done < len) {
+        ssize_t r = read(fd, out + done, len - done);
+        if (r <= 0) {
+            close(fd);
+            return false;
+        }
+        done += static_cast<size_t>(r);
+    }
+    close(fd);
+    return true;
+#endif
 }
 
 std::string base64Encode(const uint8_t *data, size_t len, size_t wrapCols) {
@@ -609,6 +661,16 @@ bool base64Decode(const std::string &in, std::vector<uint8_t> &out) {
         uint8_t c2 = static_cast<uint8_t>(clean[i + 2]);
         uint8_t c3 = static_cast<uint8_t>(clean[i + 3]);
 
+        const bool isLastGroup = (i + 4 == clean.size());
+        if ((c2 == '=' || c3 == '=') && !isLastGroup) {
+            out.clear();
+            return false;
+        }
+        if (c2 == '=' && c3 != '=') {
+            out.clear();
+            return false;
+        }
+
         int v0 = REV[c0];
         int v1 = REV[c1];
         int v2 = (c2 == '=') ? 0 : REV[c2];
@@ -631,6 +693,7 @@ bool base64Decode(const std::string &in, std::vector<uint8_t> &out) {
 }
 
 uint32_t detectOptimalArgonLanes() {
+#ifdef _WIN32
     MEMORYSTATUSEX ms{};
     ms.dwLength = sizeof(ms);
     uint64_t totalRam = 0;
@@ -646,6 +709,9 @@ uint32_t detectOptimalArgonLanes() {
         return 1;
     }
     return std::clamp<uint32_t>(si.dwNumberOfProcessors / 2u, 1u, 4u);
+#else
+    return 2u;
+#endif
 }
 
 EnvelopeInfo inspectArmored(const std::string &armoredText) {
@@ -767,7 +833,7 @@ CryptoStatus decryptPasswordWithDigest(
 
     std::vector<uint8_t> decrypted(cipherLen);
     int rc = crypto_aead_unlock(
-        decrypted.data(),
+        safeMutPtr(decrypted),
         macPtr,
         key,
         noncePtr,
@@ -788,7 +854,11 @@ CryptoStatus decryptPasswordWithDigest(
     secureWipeBytes(decrypted);
 
     if (st == CryptoStatus::Ok) {
-        outPlaintextUtf8.assign(reinterpret_cast<const char *>(plainBytes.data()), plainBytes.size());
+        if (plainBytes.empty()) {
+            outPlaintextUtf8.clear();
+        } else {
+            outPlaintextUtf8.assign(reinterpret_cast<const char *>(plainBytes.data()), plainBytes.size());
+        }
     }
     secureWipeBytes(plainBytes);
     return st;
@@ -896,6 +966,7 @@ CryptoStatus decryptHybrid(
 ) {
     if (recipientPair.x25519_sk.size() != X25519_BYTES ||
         recipientPair.pub.x25519_pk.size() != X25519_BYTES ||
+        recipientPair.pub.mlkem_pk.size() != MLKEM_PK_BYTES ||
         recipientPair.mlkem_sk.size() != MLKEM_SK_BYTES) {
         return CryptoStatus::InvalidKey;
     }
@@ -944,7 +1015,7 @@ CryptoStatus decryptHybrid(
 
     std::vector<uint8_t> decrypted(cipherLen);
     int rc = crypto_aead_unlock(
-        decrypted.data(),
+        safeMutPtr(decrypted),
         macPtr,
         key,
         noncePtr,
@@ -965,13 +1036,20 @@ CryptoStatus decryptHybrid(
     secureWipeBytes(decrypted);
 
     if (st == CryptoStatus::Ok) {
-        outPlaintextUtf8.assign(reinterpret_cast<const char *>(plainBytes.data()), plainBytes.size());
+        if (plainBytes.empty()) {
+            outPlaintextUtf8.clear();
+        } else {
+            outPlaintextUtf8.assign(reinterpret_cast<const char *>(plainBytes.data()), plainBytes.size());
+        }
     }
     secureWipeBytes(plainBytes);
     return st;
 }
 
 std::string exportPublicKeyArmor(const HybridPublicKey &pub) {
+    if (pub.x25519_pk.size() != X25519_BYTES || pub.mlkem_pk.size() != MLKEM_PK_BYTES) {
+        return "";
+    }
     std::vector<uint8_t> raw;
     raw.reserve(sizeof(MAGIC_PUBKEY) + X25519_BYTES + MLKEM_PK_BYTES);
     raw.insert(raw.end(), MAGIC_PUBKEY, MAGIC_PUBKEY + sizeof(MAGIC_PUBKEY));
@@ -1032,7 +1110,11 @@ CryptoStatus exportPrivateKeyArmorWithDigest(
 
     uint8_t key[KEY_BYTES]{};
     LockedSecretGuard keyGuard(key, sizeof(key));
-    derivePasswordKey(passwordUtf8, keyfile, salt, memKiB, iters, lanes, 2, key);
+    if (!derivePasswordKey(passwordUtf8, keyfile, salt, memKiB, iters, lanes, 2, key)) {
+        secureWipe(salt, sizeof(salt));
+        secureWipeBytes(bundle);
+        return CryptoStatus::InvalidFormat;
+    }
 
     std::vector<uint8_t> modeHeader;
     writeU32LE(modeHeader, memKiB);
@@ -1100,7 +1182,8 @@ CryptoStatus importPrivateKeyArmorWithDigest(
     if (!decodeEnvelopeHeader(raw, info, headerLen, noncePtr, origLen, cipherPtr, cipherLen, macPtr, saltPtr)) {
         return CryptoStatus::InvalidKey;
     }
-    if (info.mode != EnvelopeMode::Password || saltPtr == nullptr) {
+    constexpr size_t EXPECTED = sizeof(MAGIC_PRIVKEY) + X25519_BYTES * 2 + MLKEM_PK_BYTES + MLKEM_SK_BYTES;
+    if (info.mode != EnvelopeMode::Password || info.compressed || cipherLen != EXPECTED || saltPtr == nullptr) {
         return CryptoStatus::InvalidKey;
     }
 
@@ -1112,7 +1195,7 @@ CryptoStatus importPrivateKeyArmorWithDigest(
 
     std::vector<uint8_t> bundle(cipherLen);
     int rc = crypto_aead_unlock(
-        bundle.data(),
+        safeMutPtr(bundle),
         macPtr,
         key,
         noncePtr,
@@ -1128,7 +1211,6 @@ CryptoStatus importPrivateKeyArmorWithDigest(
         return CryptoStatus::AuthFailed;
     }
 
-    constexpr size_t EXPECTED = sizeof(MAGIC_PRIVKEY) + X25519_BYTES * 2 + MLKEM_PK_BYTES + MLKEM_SK_BYTES;
     if (bundle.size() != EXPECTED || std::memcmp(bundle.data(), MAGIC_PRIVKEY, sizeof(MAGIC_PRIVKEY)) != 0) {
         secureWipeBytes(bundle);
         return CryptoStatus::InvalidKey;
@@ -1231,22 +1313,26 @@ std::string computeHashHex(const uint8_t *data, size_t len, HashAlgorithm algo) 
     uint8_t digest[64]{};
     size_t digestLen = 32;
 
+    std::string computeHashHexSafeDummy;
+    const uint8_t *safeData = safeConstPtr(data, len);
+    (void)computeHashHexSafeDummy;
+
     switch (algo) {
     case HashAlgorithm::Blake2b_256:
         digestLen = 32;
-        crypto_blake2b(digest, digestLen, data, len);
+        crypto_blake2b(digest, digestLen, safeData, len);
         break;
     case HashAlgorithm::Blake2b_512:
         digestLen = 64;
-        crypto_blake2b(digest, digestLen, data, len);
+        crypto_blake2b(digest, digestLen, safeData, len);
         break;
     case HashAlgorithm::Sha3_256:
         digestLen = 32;
-        sha3_256(digest, data, len);
+        sha3_256(digest, safeData, len);
         break;
     case HashAlgorithm::Sha3_512:
         digestLen = 64;
-        sha3_512(digest, data, len);
+        sha3_512(digest, safeData, len);
         break;
     }
 

@@ -31,7 +31,7 @@ void loadConfig(const std::wstring &configDir, AegisConfig &cfg) {
 
     UINT prof = GetPrivateProfileIntW(L"Crypto", L"ArgonProfile", 1, ini.c_str());
     cfg.argonProfile = (prof <= 3) ? static_cast<ArgonProfile>(prof) : ArgonProfile::Standard;
-    cfg.compressLongText = GetPrivateProfileIntW(L"Crypto", L"CompressLongText", 1, ini.c_str()) != 0;
+    cfg.compressLongText = GetPrivateProfileIntW(L"Crypto", L"CompressLongText", 0, ini.c_str()) != 0;
     cfg.purgeUndoAfterEncrypt = GetPrivateProfileIntW(L"Security", L"PurgeUndoAfterEncrypt", 1, ini.c_str()) != 0;
     cfg.autoDecryptOnOpen = GetPrivateProfileIntW(L"Security", L"AutoDecryptOnOpen", 1, ini.c_str()) != 0;
     cfg.showBackupWarning = GetPrivateProfileIntW(L"Security", L"ShowBackupWarning", 1, ini.c_str()) != 0;

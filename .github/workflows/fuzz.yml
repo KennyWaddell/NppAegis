@@ -1,0 +1,70 @@
+name: Continuous Fuzzing (libFuzzer + ASan/UBSan)
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'src/AegisCrypto.cpp'
+      - 'src/randombytes_win.cpp'
+      - 'include/AegisCrypto.h'
+      - 'tests/fuzz_parser.cpp'
+      - 'third_party/**'
+      - '.github/workflows/fuzz.yml'
+  pull_request:
+    paths:
+      - 'src/AegisCrypto.cpp'
+      - 'src/randombytes_win.cpp'
+      - 'include/AegisCrypto.h'
+      - 'tests/fuzz_parser.cpp'
+      - 'third_party/**'
+      - '.github/workflows/fuzz.yml'
+  schedule:
+    - cron: '0 4 * * 0'
+  workflow_dispatch:
+
+jobs:
+  libfuzzer:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Clang
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang
+
+      - name: Compile libFuzzer parser harness
+        run: |
+          mkdir -p build/fuzz
+          clang -O1 -g -fno-omit-frame-pointer -fsanitize=fuzzer-no-link,address,undefined -fno-sanitize-recover=all \
+            -std=c11 -Iinclude -Ithird_party/monocypher -Ithird_party/miniz -Ithird_party/mlkem1024 -Ithird_party/pqclean_common \
+            -c third_party/monocypher/monocypher.c -o build/fuzz/monocypher.o
+          clang -O1 -g -fno-omit-frame-pointer -fsanitize=fuzzer-no-link,address,undefined -fno-sanitize-recover=all \
+            -std=c11 -Iinclude -Ithird_party/monocypher -Ithird_party/miniz -Ithird_party/mlkem1024 -Ithird_party/pqclean_common \
+            -c third_party/miniz/miniz.c -o build/fuzz/miniz.o
+          clang -O1 -g -fno-omit-frame-pointer -fsanitize=fuzzer-no-link,address,undefined -fno-sanitize-recover=all \
+            -std=c11 -Iinclude -Ithird_party/monocypher -Ithird_party/miniz -Ithird_party/mlkem1024 -Ithird_party/pqclean_common \
+            -c third_party/pqclean_common/fips202.c -o build/fuzz/fips202.o
+          for f in third_party/mlkem1024/*.c; do
+            clang -O1 -g -fno-omit-frame-pointer -fsanitize=fuzzer-no-link,address,undefined -fno-sanitize-recover=all \
+              -std=c11 -Iinclude -Ithird_party/monocypher -Ithird_party/miniz -Ithird_party/mlkem1024 -Ithird_party/pqclean_common \
+              -c "$f" -o "build/fuzz/$(basename "$f" .c).o"
+          done
+          clang++ -O1 -g -fno-omit-frame-pointer -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all \
+            -std=c++17 -Iinclude -Ithird_party/monocypher -Ithird_party/miniz -Ithird_party/mlkem1024 -Ithird_party/pqclean_common \
+            src/AegisCrypto.cpp src/randombytes_win.cpp tests/fuzz_parser.cpp build/fuzz/*.o \
+            -o build/fuzz/fuzz_parser
+
+      - name: Run libFuzzer (120s)
+        run: |
+          mkdir -p build/fuzz_corpus
+          ./build/fuzz/fuzz_parser build/fuzz_corpus -max_total_time=120 -max_len=8192
+
+      - name: Upload crash artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: libfuzzer-crashes
+          path: crash-*

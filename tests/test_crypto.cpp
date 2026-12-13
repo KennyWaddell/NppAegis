@@ -33,6 +33,9 @@ static void testBase64() {
 
     std::vector<uint8_t> bad;
     assert(!base64Decode("!!!invalid!!!", bad));
+    assert(!base64Decode("AA==BB==", bad)); // Interior '=' padding must be rejected (RFC 4648)
+    assert(!base64Decode("AA=A", bad));     // '=' followed by non-'=' must be rejected
+    assert(!base64Decode("====", bad));
     std::printf("[PASS] Base64 roundtrip & validation\n");
 }
 
@@ -87,6 +90,16 @@ static void testPasswordAndCompression() {
     std::string outLong;
     assert(decryptPassword(armorLong, "MiClaveSegura#2026", nullptr, outLong) == CryptoStatus::Ok);
     assert(outLong == longMsg);
+
+    // Empty plaintext ("") roundtrip (verifies zero-length UB safety & AEAD)
+    {
+        std::string emptyPwdArmor, emptyPwdOut = "nonempty";
+        assert(encryptPassword("", "EmptyPwd#2026", nullptr, ArgonProfile::Fast, true, emptyPwdArmor) == CryptoStatus::Ok);
+        EnvelopeInfo eiEmpty = inspectArmored(emptyPwdArmor);
+        assert(eiEmpty.valid && !eiEmpty.compressed);
+        assert(decryptPassword(emptyPwdArmor, "EmptyPwd#2026", nullptr, emptyPwdOut) == CryptoStatus::Ok);
+        assert(emptyPwdOut.empty());
+    }
 
     std::printf("[PASS] Password AEAD (Argon2id + XChaCha20-Poly1305) & smart compression\n");
 }
@@ -187,6 +200,17 @@ static void testHybridPostQuantum() {
     assert(decryptHybrid(armor, aliceImported, out) == CryptoStatus::Ok);
     assert(out == secret);
 
+    std::string emptyHybArmor, emptyHybOut = "nonempty";
+    assert(encryptHybrid("", alicePubImported, true, emptyHybArmor) == CryptoStatus::Ok);
+    assert(decryptHybrid(emptyHybArmor, aliceImported, emptyHybOut) == CryptoStatus::Ok);
+    assert(emptyHybOut.empty());
+
+    // Negative: empty public key export & truncated pub.mlkem_pk in decryptHybrid
+    assert(exportPublicKeyArmor(HybridPublicKey{}).empty());
+    HybridKeypair badKp = aliceImported;
+    badKp.pub.mlkem_pk.resize(1);
+    assert(decryptHybrid(armor, badKp, out) == CryptoStatus::InvalidKey);
+
     std::printf("[PASS] Hybrid Post-Quantum (ML-KEM-1024 + X25519) & armored keys\n");
 }
 
@@ -258,17 +282,25 @@ static void testRandomAndLangAndConfig() {
     assert(generatePassphrase(dOpts, phraseEn));
     assert(!phraseEn.empty());
 
-    // Custom wordlist file
+    // Custom wordlist file + control-char / long-line filtering
     wchar_t tmpDir[MAX_PATH]{};
     GetTempPathW(MAX_PATH, tmpDir);
     std::wstring wlPath = std::wstring(tmpDir) + L"nppaegis_test_wl.txt";
     {
         HANDLE hf = CreateFileW(wlPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         assert(hf != INVALID_HANDLE_VALUE);
-        const char *sampleWl = "# comment\n11111\talpha\n22222 beta\ngamma\ndelta\n";
+        std::string longWord(300, 'z');
+        std::string sampleWl = "# comment\n11111\talpha\n22222 beta\nbad\x01word\n" + longWord + "\ngamma\ndelta\n";
         DWORD written = 0;
-        WriteFile(hf, sampleWl, static_cast<DWORD>(std::strlen(sampleWl)), &written, nullptr);
+        WriteFile(hf, sampleWl.data(), static_cast<DWORD>(sampleWl.size()), &written, nullptr);
         CloseHandle(hf);
+    }
+    std::vector<std::string> parsedWl;
+    assert(loadCustomWordlist(wlPath, parsedWl));
+    assert(parsedWl.size() == 4);
+    for (const auto &w : parsedWl) {
+        assert(w.size() <= 256);
+        assert(w.find('\x01') == std::string::npos);
     }
     dOpts.source = WordlistSource::CustomFile;
     dOpts.customFilePath = wlPath;
@@ -282,13 +314,20 @@ static void testRandomAndLangAndConfig() {
     assert(std::wcscmp(tr(Language::Spanish, StrId::MenuEncrypt), L"Cifrar...") == 0);
     assert(std::wcscmp(tr(Language::English, StrId::MenuEncrypt), L"Encrypt...") == 0);
 
-    // Config save & load
+    // Config defaults, save & load
     std::wstring cfgDir = std::wstring(tmpDir);
+    DeleteFileW((cfgDir + L"NppAegis.ini").c_str());
+
+    AegisConfig cfgDefault;
+    loadConfig(cfgDir, cfgDefault);
+    assert(cfgDefault.compressLongText == false); // Disabled by default against size side-channels
+    assert(cfgDefault.autoLockMinutes == 15);
+
     AegisConfig cfgOut;
     cfgOut.language = Language::English;
     cfgOut.argonProfile = ArgonProfile::Ultra;
     cfgOut.autoLockMinutes = 5;
-    cfgOut.compressLongText = false;
+    cfgOut.compressLongText = true;
     cfgOut.purgeUndoAfterEncrypt = true;
     cfgOut.showBackupWarning = false;
     saveConfig(cfgDir, cfgOut);
@@ -298,7 +337,7 @@ static void testRandomAndLangAndConfig() {
     assert(cfgIn.language == Language::English);
     assert(cfgIn.argonProfile == ArgonProfile::Ultra);
     assert(cfgIn.autoLockMinutes == 5);
-    assert(cfgIn.compressLongText == false);
+    assert(cfgIn.compressLongText == true);
     assert(cfgIn.purgeUndoAfterEncrypt == true);
     assert(cfgIn.showBackupWarning == false);
     DeleteFileW((cfgDir + L"NppAegis.ini").c_str());

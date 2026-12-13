@@ -1,0 +1,52 @@
+name: Build & Test (Windows x64)
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up MinGW-w64 (x86_64)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: >-
+            mingw-w64-x86_64-gcc
+            make
+
+      - name: Build NppAegis.dll
+        run: |
+          make clean
+          make all
+
+      - name: Run unit, KAT & regression tests
+        run: make test
+
+      - name: Verify binary hardening & system imports
+        run: |
+          objdump -p build/NppAegis.dll | grep -E "DLL Name:|DllCharacteristics"
+          sha256sum build/NppAegis.dll | tee build/NppAegis.dll.sha256
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: NppAegis-win64
+          path: |
+            build/NppAegis.dll
+            build/NppAegis.dll.sha256
+            install.bat
+            LICENSE
+            README.md
+            README.es.md
