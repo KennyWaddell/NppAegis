@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [ main, master ]
 
+permissions:
+  contents: read
+
 jobs:
   build-and-test:
     runs-on: windows-latest
@@ -36,7 +39,22 @@ jobs:
 
       - name: Verify binary hardening & system imports
         run: |
-          objdump -p build/NppAegis.dll | grep -E "DLL Name:|DllCharacteristics"
+          set -euo pipefail
+          OBJDUMP_OUT="$(LC_ALL=C objdump -p build/NppAegis.dll)"
+          echo "$OBJDUMP_OUT" | grep -E "DLL Name:|DllCharacteristics"
+          DLL_CHARS="$(echo "$OBJDUMP_OUT" | awk '/DllCharacteristics/{print tolower($2)}')"
+          if [[ "$DLL_CHARS" != "00000160" ]]; then
+            echo "ERROR: Expected DllCharacteristics=00000160 (ASLR+HEVA+NX), got '$DLL_CHARS'"
+            exit 1
+          fi
+          while IFS= read -r dll; do
+            [[ -z "$dll" ]] && continue
+            dll_lc="$(echo "$dll" | tr '[:upper:]' '[:lower:]')"
+            if [[ ! "$dll_lc" =~ ^(bcrypt|comdlg32|gdi32|kernel32|msvcrt|user32|wtsapi32|api-ms-win-crt-[a-z0-9-]+)\.dll$ ]]; then
+              echo "ERROR: Unexpected non-system DLL import: $dll"
+              exit 1
+            fi
+          done < <(echo "$OBJDUMP_OUT" | awk '/DLL Name:/{print $3}')
           sha256sum build/NppAegis.dll | tee build/NppAegis.dll.sha256
 
       - name: Upload build artifacts

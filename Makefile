@@ -6,8 +6,8 @@ TARGET   = build/NppAegis.dll
 WIN_DEFS = -DUNICODE -D_UNICODE -D_WIN32_WINNT=0x0601 -DNTDDI_VERSION=0x06010000
 INCLUDES = -Iinclude -Ithird_party/npp -Ithird_party/monocypher -Ithird_party/miniz -Ithird_party/mlkem1024 -Ithird_party/pqclean_common
 
-CFLAGS   = -O2 -Wall -Wextra -std=c11 -fstack-protector-strong -D_FORTIFY_SOURCE=2 $(WIN_DEFS) $(INCLUDES)
-CXXFLAGS = -O2 -Wall -Wextra -std=c++17 -fstack-protector-strong -D_FORTIFY_SOURCE=2 $(WIN_DEFS) $(INCLUDES)
+CFLAGS   = -O2 -Wall -Wextra -std=c11 -fstack-protector-strong -fno-strict-overflow -D_FORTIFY_SOURCE=2 $(WIN_DEFS) $(INCLUDES)
+CXXFLAGS = -O2 -Wall -Wextra -std=c++17 -fstack-protector-strong -fno-strict-overflow -D_FORTIFY_SOURCE=2 -D_GLIBCXX_ASSERTIONS $(WIN_DEFS) $(INCLUDES)
 LDFLAGS  = -shared -s -static -static-libgcc -static-libstdc++ -Wl,--kill-at -Wl,--nxcompat -Wl,--dynamicbase -Wl,--high-entropy-va
 LIBS     = -lbcrypt -lwtsapi32 -luser32 -lgdi32 -lkernel32 -lcomdlg32
 
