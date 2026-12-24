@@ -5,6 +5,7 @@
 #include <bcrypt.h>
 #else
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -450,6 +451,25 @@ CryptoStatus finishDecryptPayload(
     return CryptoStatus::Ok;
 }
 
+bool isRawEnvelopePrefix(const std::string &data) {
+    if (data.size() < sizeof(MAGIC_ENVELOPE_V2)) {
+        return false;
+    }
+    return std::memcmp(data.data(), MAGIC_ENVELOPE_V2, sizeof(MAGIC_ENVELOPE_V2)) == 0 ||
+           std::memcmp(data.data(), MAGIC_ENVELOPE_V1, sizeof(MAGIC_ENVELOPE_V1)) == 0;
+}
+
+std::string bytesToHex(const uint8_t *digest, size_t digestLen) {
+    static const char HEX[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(digestLen * 2);
+    for (size_t i = 0; i < digestLen; ++i) {
+        out.push_back(HEX[(digest[i] >> 4) & 0xF]);
+        out.push_back(HEX[digest[i] & 0xF]);
+    }
+    return out;
+}
+
 } // namespace
 
 HybridKeypair::~HybridKeypair() {
@@ -482,14 +502,67 @@ void KeyfileDigest::wipe() {
 
 bool computeKeyfileDigestFromFile(const std::wstring &filePath, KeyfileDigest &outDigest) {
     outDigest.wipe();
-#ifndef _WIN32
-    (void)filePath;
-    return false;
-#else
     if (filePath.empty()) {
         return false;
     }
 
+    crypto_blake2b_ctx ctx;
+    crypto_blake2b_init(&ctx, sizeof(outDigest.hash64));
+    std::vector<uint8_t> buf(65536);
+
+#ifndef _WIN32
+    std::string utf8Path;
+    utf8Path.reserve(filePath.size());
+    for (wchar_t wc : filePath) {
+        uint32_t cp = static_cast<uint32_t>(wc);
+        if (cp < 0x80u) {
+            utf8Path.push_back(static_cast<char>(cp));
+        } else if (cp < 0x800u) {
+            utf8Path.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+            utf8Path.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        } else if (cp < 0x10000u) {
+            utf8Path.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+            utf8Path.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+            utf8Path.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        } else {
+            utf8Path.push_back(static_cast<char>(0xF0u | (cp >> 18)));
+            utf8Path.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
+            utf8Path.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+            utf8Path.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        }
+    }
+
+    int fd = open(utf8Path.c_str(), O_RDONLY);
+    if (fd < 0) {
+        crypto_wipe(&ctx, sizeof(ctx));
+        return false;
+    }
+    struct stat st{};
+    if (fstat(fd, &st) != 0 || st.st_size <= 0) {
+        close(fd);
+        crypto_wipe(&ctx, sizeof(ctx));
+        return false;
+    }
+    ssize_t bytesRead = 0;
+    bool ok = true;
+    while ((bytesRead = read(fd, buf.data(), buf.size())) > 0) {
+        crypto_blake2b_update(&ctx, buf.data(), static_cast<size_t>(bytesRead));
+    }
+    if (bytesRead < 0) {
+        ok = false;
+    }
+    close(fd);
+    secureWipeBytes(buf);
+    if (!ok) {
+        crypto_wipe(&ctx, sizeof(ctx));
+        return false;
+    }
+    crypto_blake2b_final(&ctx, outDigest.hash64);
+    crypto_wipe(&ctx, sizeof(ctx));
+    outDigest.locked = false;
+    outDigest.present = true;
+    return true;
+#else
     HANDLE hFile = CreateFileW(
         filePath.c_str(),
         GENERIC_READ,
@@ -500,19 +573,17 @@ bool computeKeyfileDigestFromFile(const std::wstring &filePath, KeyfileDigest &o
         nullptr
     );
     if (hFile == INVALID_HANDLE_VALUE) {
+        crypto_wipe(&ctx, sizeof(ctx));
         return false;
     }
 
     LARGE_INTEGER fileSize{};
     if (!GetFileSizeEx(hFile, &fileSize) || fileSize.QuadPart <= 0) {
         CloseHandle(hFile);
+        crypto_wipe(&ctx, sizeof(ctx));
         return false;
     }
 
-    crypto_blake2b_ctx ctx;
-    crypto_blake2b_init(&ctx, sizeof(outDigest.hash64));
-
-    std::vector<uint8_t> buf(65536);
     DWORD bytesRead = 0;
     BOOL ok = FALSE;
     while ((ok = ReadFile(hFile, buf.data(), static_cast<DWORD>(buf.size()), &bytesRead, nullptr)) != FALSE && bytesRead > 0) {
@@ -714,12 +785,8 @@ uint32_t detectOptimalArgonLanes() {
 #endif
 }
 
-EnvelopeInfo inspectArmored(const std::string &armoredText) {
+EnvelopeInfo inspectEnvelopeBytes(const std::vector<uint8_t> &raw) {
     EnvelopeInfo info{};
-    std::vector<uint8_t> raw;
-    if (!unwrapArmor(armoredText, ARMOR_MSG_BEGIN, ARMOR_MSG_END, raw)) {
-        return info;
-    }
     size_t headerLen = 0;
     const uint8_t *noncePtr = nullptr;
     uint32_t origLen = 0;
@@ -731,13 +798,31 @@ EnvelopeInfo inspectArmored(const std::string &armoredText) {
     return info;
 }
 
-CryptoStatus encryptPasswordWithDigest(
-    const std::string &plaintextUtf8,
+EnvelopeInfo inspectArmored(const std::string &armoredText) {
+    EnvelopeInfo info{};
+    std::vector<uint8_t> raw;
+    if (!unwrapArmor(armoredText, ARMOR_MSG_BEGIN, ARMOR_MSG_END, raw)) {
+        return info;
+    }
+    return inspectEnvelopeBytes(raw);
+}
+
+EnvelopeInfo inspectInput(const std::string &data) {
+    if (isRawEnvelopePrefix(data)) {
+        std::vector<uint8_t> raw(data.begin(), data.end());
+        return inspectEnvelopeBytes(raw);
+    }
+    return inspectArmored(data);
+}
+
+CryptoStatus encryptPasswordRawWithDigest(
+    const uint8_t *plaintext,
+    size_t plaintextLen,
     const std::string &passwordUtf8,
     const KeyfileDigest *keyfile,
     ArgonProfile profile,
     bool enableCompression,
-    std::string &outArmored
+    std::vector<uint8_t> &outRaw
 ) {
     uint32_t memKiB = 0, iters = 0;
     argonParams(profile, memKiB, iters);
@@ -764,21 +849,40 @@ CryptoStatus encryptPasswordWithDigest(
 
     uint8_t extraFlags = (keyfile && keyfile->present) ? FLAG_KEYFILE_REQUIRED : 0;
 
-    std::vector<uint8_t> raw;
     CryptoStatus st = lockRawEnvelope(
-        reinterpret_cast<const uint8_t *>(plaintextUtf8.data()),
-        plaintextUtf8.size(),
+        safeConstPtr(plaintext, plaintextLen),
+        plaintextLen,
         enableCompression,
         static_cast<uint8_t>(EnvelopeMode::Password),
         extraFlags,
         modeHeader,
         key,
-        raw
+        outRaw
     );
 
     secureWipe(key, sizeof(key));
     secureWipe(salt, sizeof(salt));
+    return st;
+}
 
+CryptoStatus encryptPasswordWithDigest(
+    const std::string &plaintextUtf8,
+    const std::string &passwordUtf8,
+    const KeyfileDigest *keyfile,
+    ArgonProfile profile,
+    bool enableCompression,
+    std::string &outArmored
+) {
+    std::vector<uint8_t> raw;
+    CryptoStatus st = encryptPasswordRawWithDigest(
+        reinterpret_cast<const uint8_t *>(plaintextUtf8.data()),
+        plaintextUtf8.size(),
+        passwordUtf8,
+        keyfile,
+        profile,
+        enableCompression,
+        raw
+    );
     if (st == CryptoStatus::Ok) {
         outArmored = wrapArmor(ARMOR_MSG_BEGIN, ARMOR_MSG_END, raw);
     }
@@ -798,17 +902,12 @@ CryptoStatus encryptPassword(
     return encryptPasswordWithDigest(plaintextUtf8, passwordUtf8, &kf, profile, enableCompression, outArmored);
 }
 
-CryptoStatus decryptPasswordWithDigest(
-    const std::string &armoredText,
+CryptoStatus decryptPasswordRawWithDigest(
+    const std::vector<uint8_t> &raw,
     const std::string &passwordUtf8,
     const KeyfileDigest *keyfile,
-    std::string &outPlaintextUtf8
+    std::vector<uint8_t> &outPlaintext
 ) {
-    std::vector<uint8_t> raw;
-    if (!unwrapArmor(armoredText, ARMOR_MSG_BEGIN, ARMOR_MSG_END, raw)) {
-        return CryptoStatus::InvalidFormat;
-    }
-
     EnvelopeInfo info{};
     size_t headerLen = 0;
     const uint8_t *noncePtr = nullptr;
@@ -849,10 +948,39 @@ CryptoStatus decryptPasswordWithDigest(
         return CryptoStatus::AuthFailed;
     }
 
-    std::vector<uint8_t> plainBytes;
-    CryptoStatus st = finishDecryptPayload(decrypted, info.compressed, origLen, plainBytes);
+    CryptoStatus st = finishDecryptPayload(decrypted, info.compressed, origLen, outPlaintext);
     secureWipeBytes(decrypted);
+    return st;
+}
 
+CryptoStatus decryptAnyPasswordWithDigest(
+    const std::string &data,
+    const std::string &passwordUtf8,
+    const KeyfileDigest *keyfile,
+    std::vector<uint8_t> &outPlaintext
+) {
+    std::vector<uint8_t> raw;
+    if (isRawEnvelopePrefix(data)) {
+        raw.assign(data.begin(), data.end());
+    } else if (!unwrapArmor(data, ARMOR_MSG_BEGIN, ARMOR_MSG_END, raw)) {
+        return CryptoStatus::InvalidFormat;
+    }
+    return decryptPasswordRawWithDigest(raw, passwordUtf8, keyfile, outPlaintext);
+}
+
+CryptoStatus decryptPasswordWithDigest(
+    const std::string &armoredText,
+    const std::string &passwordUtf8,
+    const KeyfileDigest *keyfile,
+    std::string &outPlaintextUtf8
+) {
+    std::vector<uint8_t> raw;
+    if (!unwrapArmor(armoredText, ARMOR_MSG_BEGIN, ARMOR_MSG_END, raw)) {
+        return CryptoStatus::InvalidFormat;
+    }
+
+    std::vector<uint8_t> plainBytes;
+    CryptoStatus st = decryptPasswordRawWithDigest(raw, passwordUtf8, keyfile, plainBytes);
     if (st == CryptoStatus::Ok) {
         if (plainBytes.empty()) {
             outPlaintextUtf8.clear();
@@ -895,11 +1023,12 @@ CryptoStatus generateHybridKeypair(HybridKeypair &outPair) {
     return CryptoStatus::Ok;
 }
 
-CryptoStatus encryptHybrid(
-    const std::string &plaintextUtf8,
+CryptoStatus encryptHybridRaw(
+    const uint8_t *plaintext,
+    size_t plaintextLen,
     const HybridPublicKey &recipientPub,
     bool enableCompression,
-    std::string &outArmored
+    std::vector<uint8_t> &outRaw
 ) {
     if (recipientPub.x25519_pk.size() != X25519_BYTES || recipientPub.mlkem_pk.size() != MLKEM_PK_BYTES) {
         return CryptoStatus::InvalidKey;
@@ -940,40 +1069,50 @@ CryptoStatus encryptHybrid(
     modeHeader.insert(modeHeader.end(), ephPk, ephPk + X25519_BYTES);
     modeHeader.insert(modeHeader.end(), mlkemCt.begin(), mlkemCt.end());
 
-    std::vector<uint8_t> raw;
     CryptoStatus st = lockRawEnvelope(
-        reinterpret_cast<const uint8_t *>(plaintextUtf8.data()),
-        plaintextUtf8.size(),
+        safeConstPtr(plaintext, plaintextLen),
+        plaintextLen,
         enableCompression,
         static_cast<uint8_t>(EnvelopeMode::HybridPQ),
         0,
         modeHeader,
         key,
-        raw
+        outRaw
     );
     secureWipe(key, sizeof(key));
+    return st;
+}
 
+CryptoStatus encryptHybrid(
+    const std::string &plaintextUtf8,
+    const HybridPublicKey &recipientPub,
+    bool enableCompression,
+    std::string &outArmored
+) {
+    std::vector<uint8_t> raw;
+    CryptoStatus st = encryptHybridRaw(
+        reinterpret_cast<const uint8_t *>(plaintextUtf8.data()),
+        plaintextUtf8.size(),
+        recipientPub,
+        enableCompression,
+        raw
+    );
     if (st == CryptoStatus::Ok) {
         outArmored = wrapArmor(ARMOR_MSG_BEGIN, ARMOR_MSG_END, raw);
     }
     return st;
 }
 
-CryptoStatus decryptHybrid(
-    const std::string &armoredText,
+CryptoStatus decryptHybridRaw(
+    const std::vector<uint8_t> &raw,
     const HybridKeypair &recipientPair,
-    std::string &outPlaintextUtf8
+    std::vector<uint8_t> &outPlaintext
 ) {
     if (recipientPair.x25519_sk.size() != X25519_BYTES ||
         recipientPair.pub.x25519_pk.size() != X25519_BYTES ||
         recipientPair.pub.mlkem_pk.size() != MLKEM_PK_BYTES ||
         recipientPair.mlkem_sk.size() != MLKEM_SK_BYTES) {
         return CryptoStatus::InvalidKey;
-    }
-
-    std::vector<uint8_t> raw;
-    if (!unwrapArmor(armoredText, ARMOR_MSG_BEGIN, ARMOR_MSG_END, raw)) {
-        return CryptoStatus::InvalidFormat;
     }
 
     EnvelopeInfo info{};
@@ -1031,10 +1170,37 @@ CryptoStatus decryptHybrid(
         return CryptoStatus::AuthFailed;
     }
 
-    std::vector<uint8_t> plainBytes;
-    CryptoStatus st = finishDecryptPayload(decrypted, info.compressed, origLen, plainBytes);
+    CryptoStatus st = finishDecryptPayload(decrypted, info.compressed, origLen, outPlaintext);
     secureWipeBytes(decrypted);
+    return st;
+}
 
+CryptoStatus decryptAnyHybrid(
+    const std::string &data,
+    const HybridKeypair &recipientPair,
+    std::vector<uint8_t> &outPlaintext
+) {
+    std::vector<uint8_t> raw;
+    if (isRawEnvelopePrefix(data)) {
+        raw.assign(data.begin(), data.end());
+    } else if (!unwrapArmor(data, ARMOR_MSG_BEGIN, ARMOR_MSG_END, raw)) {
+        return CryptoStatus::InvalidFormat;
+    }
+    return decryptHybridRaw(raw, recipientPair, outPlaintext);
+}
+
+CryptoStatus decryptHybrid(
+    const std::string &armoredText,
+    const HybridKeypair &recipientPair,
+    std::string &outPlaintextUtf8
+) {
+    std::vector<uint8_t> raw;
+    if (!unwrapArmor(armoredText, ARMOR_MSG_BEGIN, ARMOR_MSG_END, raw)) {
+        return CryptoStatus::InvalidFormat;
+    }
+
+    std::vector<uint8_t> plainBytes;
+    CryptoStatus st = decryptHybridRaw(raw, recipientPair, plainBytes);
     if (st == CryptoStatus::Ok) {
         if (plainBytes.empty()) {
             outPlaintextUtf8.clear();
@@ -1336,14 +1502,94 @@ std::string computeHashHex(const uint8_t *data, size_t len, HashAlgorithm algo) 
         break;
     }
 
-    static const char HEX[] = "0123456789abcdef";
-    std::string out;
-    out.reserve(digestLen * 2);
-    for (size_t i = 0; i < digestLen; ++i) {
-        out.push_back(HEX[(digest[i] >> 4) & 0xF]);
-        out.push_back(HEX[digest[i] & 0xF]);
+    return bytesToHex(digest, digestLen);
+}
+
+struct HashStream::Impl {
+    HashAlgorithm algo;
+    bool finalized = false;
+    crypto_blake2b_ctx blake{};
+    sha3_256incctx sha3_256_ctx{};
+    sha3_512incctx sha3_512_ctx{};
+};
+
+HashStream::HashStream(HashAlgorithm algo) : impl_(new Impl{algo, false, {}, {}, {}}) {
+    switch (algo) {
+    case HashAlgorithm::Blake2b_256:
+        crypto_blake2b_init(&impl_->blake, 32);
+        break;
+    case HashAlgorithm::Blake2b_512:
+        crypto_blake2b_init(&impl_->blake, 64);
+        break;
+    case HashAlgorithm::Sha3_256:
+        sha3_256_inc_init(&impl_->sha3_256_ctx);
+        break;
+    case HashAlgorithm::Sha3_512:
+        sha3_512_inc_init(&impl_->sha3_512_ctx);
+        break;
     }
-    return out;
+}
+
+HashStream::~HashStream() {
+    if (!impl_) {
+        return;
+    }
+    if (!impl_->finalized) {
+        if (impl_->algo == HashAlgorithm::Sha3_256) {
+            sha3_256_inc_ctx_release(&impl_->sha3_256_ctx);
+        } else if (impl_->algo == HashAlgorithm::Sha3_512) {
+            sha3_512_inc_ctx_release(&impl_->sha3_512_ctx);
+        }
+    }
+    crypto_wipe(&impl_->blake, sizeof(impl_->blake));
+    delete impl_;
+    impl_ = nullptr;
+}
+
+void HashStream::update(const uint8_t *data, size_t len) {
+    if (!impl_ || impl_->finalized || len == 0 || data == nullptr) {
+        return;
+    }
+    switch (impl_->algo) {
+    case HashAlgorithm::Blake2b_256:
+    case HashAlgorithm::Blake2b_512:
+        crypto_blake2b_update(&impl_->blake, data, len);
+        break;
+    case HashAlgorithm::Sha3_256:
+        sha3_256_inc_absorb(&impl_->sha3_256_ctx, data, len);
+        break;
+    case HashAlgorithm::Sha3_512:
+        sha3_512_inc_absorb(&impl_->sha3_512_ctx, data, len);
+        break;
+    }
+}
+
+std::string HashStream::finalizeHex() {
+    if (!impl_ || impl_->finalized) {
+        return "";
+    }
+    impl_->finalized = true;
+    uint8_t digest[64]{};
+    size_t digestLen = 32;
+    switch (impl_->algo) {
+    case HashAlgorithm::Blake2b_256:
+        digestLen = 32;
+        crypto_blake2b_final(&impl_->blake, digest);
+        break;
+    case HashAlgorithm::Blake2b_512:
+        digestLen = 64;
+        crypto_blake2b_final(&impl_->blake, digest);
+        break;
+    case HashAlgorithm::Sha3_256:
+        digestLen = 32;
+        sha3_256_inc_finalize(digest, &impl_->sha3_256_ctx);
+        break;
+    case HashAlgorithm::Sha3_512:
+        digestLen = 64;
+        sha3_512_inc_finalize(digest, &impl_->sha3_512_ctx);
+        break;
+    }
+    return bytesToHex(digest, digestLen);
 }
 
 } // namespace aegis

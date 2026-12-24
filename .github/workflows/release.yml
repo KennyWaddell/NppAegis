@@ -1,4 +1,4 @@
-name: Release (Windows x64)
+name: Release (Windows x64 & Linux CLI)
 
 on:
   push:
@@ -25,32 +25,43 @@ jobs:
             make
             zip
 
-      - name: Build & test NppAegis.dll
+      - name: Build & test NppAegis.dll and aegis.exe
         shell: msys2 {0}
         run: |
           make clean
           make all
+          make cli
           make test
+          make test-cli
 
       - name: Verify binary hardening & system imports
         shell: msys2 {0}
         run: |
           set -euo pipefail
-          OBJDUMP_OUT="$(LC_ALL=C objdump -p build/NppAegis.dll)"
-          echo "$OBJDUMP_OUT" | grep -E "DLL Name:|DllCharacteristics"
-          DLL_CHARS="$(echo "$OBJDUMP_OUT" | awk '/DllCharacteristics/{print tolower($2)}')"
-          if [[ "$DLL_CHARS" != "00000160" ]]; then
-            echo "ERROR: Expected DllCharacteristics=00000160 (ASLR+HEVA+NX), got '$DLL_CHARS'"
-            exit 1
-          fi
-          while IFS= read -r dll; do
-            [[ -z "$dll" ]] && continue
-            dll_lc="$(echo "$dll" | tr '[:upper:]' '[:lower:]')"
-            if [[ ! "$dll_lc" =~ ^(bcrypt|comdlg32|gdi32|kernel32|msvcrt|user32|wtsapi32|api-ms-win-crt-[a-z0-9-]+)\.dll$ ]]; then
-              echo "ERROR: Unexpected non-system DLL import: $dll"
+          check_pe() {
+            local bin="$1"
+            local out
+            out="$(LC_ALL=C objdump -p "$bin")"
+            echo "=== $bin ==="
+            echo "$out" | grep -E "DLL Name:|DllCharacteristics"
+            local chars
+            chars="$(echo "$out" | awk '/DllCharacteristics/{print tolower($2)}')"
+            if [[ "$chars" != "00000160" ]]; then
+              echo "ERROR: $bin expected DllCharacteristics=00000160 (ASLR+HEVA+NX), got '$chars'"
               exit 1
             fi
-          done < <(echo "$OBJDUMP_OUT" | awk '/DLL Name:/{print $3}')
+            while IFS= read -r dll; do
+              [[ -z "$dll" ]] && continue
+              local dll_lc
+              dll_lc="$(echo "$dll" | tr '[:upper:]' '[:lower:]')"
+              if [[ ! "$dll_lc" =~ ^(bcrypt|comdlg32|gdi32|kernel32|msvcrt|shell32|user32|wtsapi32|api-ms-win-crt-[a-z0-9-]+)\.dll$ ]]; then
+                echo "ERROR: $bin unexpected non-system DLL import: $dll"
+                exit 1
+              fi
+            done < <(echo "$out" | awk '/DLL Name:/{print $3}')
+          }
+          check_pe build/NppAegis.dll
+          check_pe build/aegis.exe
 
       - name: Package release ZIP and SHA-256 checksums
         shell: msys2 {0}
@@ -60,11 +71,12 @@ jobs:
           set -euo pipefail
           ZIP_NAME="NppAegis-${TAG_NAME}-win-x64.zip"
           mkdir -p build/release_pkg/NppAegis
-          cp build/NppAegis.dll install.bat LICENSE README.md README.es.md build/release_pkg/NppAegis/
+          cp build/NppAegis.dll build/aegis.exe install.bat LICENSE CHANGELOG.md README.md README.es.md build/release_pkg/NppAegis/
           (cd build/release_pkg && zip -9 -r "../${ZIP_NAME}" NppAegis)
           {
             sha256sum "build/${ZIP_NAME}" | sed 's|build/||'
             sha256sum build/NppAegis.dll | sed 's|build/||'
+            sha256sum build/aegis.exe | sed 's|build/||'
           } > build/checksums.txt
           echo "ZIP_NAME=${ZIP_NAME}" >> "$GITHUB_ENV"
           cat build/checksums.txt
@@ -77,10 +89,11 @@ jobs:
           $notes = @"
           Automated release built and verified via GitHub Actions (Windows x64).
 
-          ### Installation (Notepad++ 64-bit)
+          ### Installation (Notepad++ 64-bit & aegis-cli)
           1. Download and extract ``$env:ZIP_NAME``.
-          2. **Automatic:** Double-click ``NppAegis\install.bat``.
-          3. **Manual:** Copy ``NppAegis\NppAegis.dll`` to ``C:\Program Files\Notepad++\plugins\NppAegis\NppAegis.dll`` and restart Notepad++.
+          2. **Plugin (Automatic):** Double-click ``NppAegis\install.bat``.
+          3. **Plugin (Manual):** Copy ``NppAegis\NppAegis.dll`` to ``C:\Program Files\Notepad++\plugins\NppAegis\NppAegis.dll`` and restart Notepad++.
+          4. **CLI:** Run ``NppAegis\aegis.exe --help`` from any terminal.
 
           ### SHA-256 Checksums
           ``````text

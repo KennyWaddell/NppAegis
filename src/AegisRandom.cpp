@@ -2,13 +2,16 @@
 #include "AegisCrypto.h"
 #include "AegisWordlists.h"
 
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include <algorithm>
 #include <cctype>
 #include <fstream>
 #include <limits>
 #include <sstream>
+#include <unordered_set>
 
 namespace aegis {
 namespace {
@@ -127,6 +130,7 @@ bool loadCustomWordlist(const std::wstring &filePath, std::vector<std::string> &
         return false;
     }
 
+#ifdef _WIN32
     HANDLE hFile = CreateFileW(
         filePath.c_str(),
         GENERIC_READ,
@@ -154,6 +158,42 @@ bool loadCustomWordlist(const std::wstring &filePath, std::vector<std::string> &
         return false;
     }
     content.resize(bytesRead);
+#else
+    std::string utf8Path;
+    utf8Path.reserve(filePath.size());
+    for (wchar_t wc : filePath) {
+        uint32_t cp = static_cast<uint32_t>(wc);
+        if (cp < 0x80u) {
+            utf8Path.push_back(static_cast<char>(cp));
+        } else if (cp < 0x800u) {
+            utf8Path.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+            utf8Path.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        } else if (cp < 0x10000u) {
+            utf8Path.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+            utf8Path.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+            utf8Path.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        } else {
+            utf8Path.push_back(static_cast<char>(0xF0u | (cp >> 18)));
+            utf8Path.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
+            utf8Path.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+            utf8Path.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        }
+    }
+
+    std::ifstream ifs(utf8Path, std::ios::binary | std::ios::ate);
+    if (!ifs) {
+        return false;
+    }
+    std::streamsize sz = ifs.tellg();
+    if (sz <= 0 || sz > 16 * 1024 * 1024) {
+        return false;
+    }
+    ifs.seekg(0, std::ios::beg);
+    std::string content(static_cast<size_t>(sz), '\0');
+    if (!ifs.read(&content[0], sz)) {
+        return false;
+    }
+#endif
 
     // Strip UTF-8 BOM if present
     if (content.size() >= 3 &&
@@ -165,6 +205,7 @@ bool loadCustomWordlist(const std::wstring &filePath, std::vector<std::string> &
 
     std::istringstream iss(content);
     std::string line;
+    std::unordered_set<std::string> seenWords;
     constexpr size_t MAX_WORDS = 100000;
     constexpr size_t MAX_LINE_BYTES = 256;
     while (std::getline(iss, line) && outWords.size() < MAX_WORDS) {
@@ -185,18 +226,22 @@ bool loadCustomWordlist(const std::wstring &filePath, std::vector<std::string> &
         if (hasControl) {
             continue;
         }
+        auto isAllDigits = [](const std::string &s) {
+            return !s.empty() && std::all_of(s.begin(), s.end(), [](unsigned char c) {
+                return std::isdigit(c) != 0;
+            });
+        };
         // Support Diceware format "12345\tword" or "12345 word":
         size_t firstSpace = line.find_first_of(" \t");
         if (firstSpace != std::string::npos) {
             std::string prefix = line.substr(0, firstSpace);
-            bool allDigits = !prefix.empty() && std::all_of(prefix.begin(), prefix.end(), [](unsigned char c) {
-                return std::isdigit(c) != 0;
-            });
-            if (allDigits) {
+            if (isAllDigits(prefix)) {
                 line = trimCopy(line.substr(firstSpace + 1));
             }
+        } else if (isAllDigits(line)) {
+            continue; // Orphan Diceware index with no word
         }
-        if (!line.empty()) {
+        if (!line.empty() && seenWords.insert(line).second) {
             outWords.push_back(std::move(line));
         }
     }

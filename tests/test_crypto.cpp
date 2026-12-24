@@ -101,6 +101,16 @@ static void testPasswordAndCompression() {
         assert(emptyPwdOut.empty());
     }
 
+    // 4-byte UTF-8 emojis & Spanish accents in both plaintext and password
+    {
+        const std::string utf8Plain = "\xF0\x9F\x94\x90 Notas privadas \xF0\x9F\x9B\xA1\xEF\xB8\x8F \xC3\xB1\xC3\xA1\xC3\xA9!";
+        const std::string utf8Pwd = "\xF0\x9F\x94\x91" "Clave\xC3\x91#2026!";
+        std::string utf8Armor, utf8Out;
+        assert(encryptPassword(utf8Plain, utf8Pwd, nullptr, ArgonProfile::Fast, false, utf8Armor) == CryptoStatus::Ok);
+        assert(decryptPassword(utf8Armor, utf8Pwd, nullptr, utf8Out) == CryptoStatus::Ok);
+        assert(utf8Out == utf8Plain);
+    }
+
     std::printf("[PASS] Password AEAD (Argon2id + XChaCha20-Poly1305) & smart compression\n");
 }
 
@@ -302,6 +312,20 @@ static void testRandomAndLangAndConfig() {
         assert(w.size() <= 256);
         assert(w.find('\x01') == std::string::npos);
     }
+
+    // Negative: duplicate words or orphan Diceware digits with <2 unique words must fail
+    {
+        std::wstring dupWlPath = std::wstring(tmpDir) + L"nppaegis_dup_wl.txt";
+        HANDLE hf = CreateFileW(dupWlPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        assert(hf != INVALID_HANDLE_VALUE);
+        const char *dupData = "12345  \nonlyword\nonlyword\n";
+        DWORD w = 0;
+        WriteFile(hf, dupData, static_cast<DWORD>(std::strlen(dupData)), &w, nullptr);
+        CloseHandle(hf);
+        std::vector<std::string> dupWords;
+        assert(!loadCustomWordlist(dupWlPath, dupWords));
+        DeleteFileW(dupWlPath.c_str());
+    }
     dOpts.source = WordlistSource::CustomFile;
     dOpts.customFilePath = wlPath;
     dOpts.wordCount = 4;
@@ -341,6 +365,23 @@ static void testRandomAndLangAndConfig() {
     assert(cfgIn.purgeUndoAfterEncrypt == true);
     assert(cfgIn.showBackupWarning == false);
     DeleteFileW((cfgDir + L"NppAegis.ini").c_str());
+
+    // Corrupt / out-of-range INI values must fall back safely
+    {
+        std::wstring iniPath = cfgDir + L"NppAegis.ini";
+        HANDLE hf = CreateFileW(iniPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        assert(hf != INVALID_HANDLE_VALUE);
+        const char *badIni = "[General]\r\nLanguage=fr\r\n[Crypto]\r\nArgonProfile=99\r\nCompressLongText=0\r\n[Security]\r\nAutoLockMinutes=-5\r\n";
+        DWORD w = 0;
+        WriteFile(hf, badIni, static_cast<DWORD>(std::strlen(badIni)), &w, nullptr);
+        CloseHandle(hf);
+        AegisConfig cfgBad;
+        loadConfig(cfgDir, cfgBad);
+        assert(cfgBad.argonProfile == ArgonProfile::Standard);
+        assert(cfgBad.compressLongText == false);
+        assert(cfgBad.autoLockMinutes == 15);
+        DeleteFileW(iniPath.c_str());
+    }
 
     std::printf("[PASS] CSPRNG generator (pwd, ES/EN/custom Diceware), Lang & Config\n");
 }

@@ -6,6 +6,7 @@ LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL
 // 1. Encrypt / Decrypt Dialog
 IDD_ENCRYPT_DECRYPT DIALOGEX 0, 0, 310, 278
 STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+EXSTYLE WS_EX_ACCEPTFILES
 CAPTION "NppAegis"
 FONT 9, "Segoe UI"
 BEGIN
@@ -86,6 +87,7 @@ END
 // 3. Post-Quantum Key Manager Dialog
 IDD_KEYMANAGER DIALOGEX 0, 0, 320, 286
 STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+EXSTYLE WS_EX_ACCEPTFILES
 CAPTION "NppAegis Keys"
 FONT 9, "Segoe UI"
 BEGIN
@@ -137,13 +139,13 @@ BEGIN
 END
 
 // 5. Preferences Dialog
-IDD_PREFERENCES DIALOGEX 0, 0, 300, 222
+IDD_PREFERENCES DIALOGEX 0, 0, 300, 236
 STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "NppAegis Preferences"
 FONT 9, "Segoe UI"
 BEGIN
     LTEXT           "Language:", IDC_LBL_LANG, 10, 12, 85, 10
-    COMBOBOX        IDC_CBO_LANG, 105, 10, 185, 50, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    COMBOBOX        IDC_CBO_LANG, 105, 10, 185, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
 
     LTEXT           "Argon2id:", IDC_LBL_ARGON, 10, 34, 85, 10
     COMBOBOX        IDC_CBO_ARGON, 105, 32, 185, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
@@ -156,16 +158,17 @@ BEGIN
     AUTOCHECKBOX    "Auto-decrypt on open", IDC_CHK_AUTO_DECRYPT, 10, 110, 280, 11, WS_TABSTOP
     AUTOCHECKBOX    "Show backup warning", IDC_CHK_BACKUP_WARN, 10, 126, 280, 11, WS_TABSTOP
 
-    LTEXT           "", IDC_LBL_BACKUP_TIP, 10, 144, 280, 42
+    LTEXT           "", IDC_LBL_HW_LANES, 10, 142, 280, 10
+    LTEXT           "", IDC_LBL_BACKUP_TIP, 10, 158, 280, 42
 
-    DEFPUSHBUTTON   "OK", IDOK, 182, 196, 52, 16, WS_TABSTOP
-    PUSHBUTTON      "Cancel", IDCANCEL, 238, 196, 52, 16, WS_TABSTOP
+    DEFPUSHBUTTON   "OK", IDOK, 182, 210, 52, 16, WS_TABSTOP
+    PUSHBUTTON      "Cancel", IDCANCEL, 238, 210, 52, 16, WS_TABSTOP
 END
 
 // Version Info
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION     1,1,0,0
-PRODUCTVERSION  1,1,0,0
+FILEVERSION     1,2,0,0
+PRODUCTVERSION  1,2,0,0
 FILEFLAGSMASK   0x3fL
 FILEFLAGS       0x0L
 FILEOS          VOS__WINDOWS32
@@ -178,12 +181,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName",      "Kenny Waddell (https://github.com/KennyWaddell)"
             VALUE "FileDescription",  "NppAegis - Post-Quantum Encryption Plugin for Notepad++ (x64)"
-            VALUE "FileVersion",      "1.1.0.0"
+            VALUE "FileVersion",      "1.2.0.0"
             VALUE "InternalName",     "NppAegis.dll"
             VALUE "LegalCopyright",   "Copyright (C) 2026 Kenny Waddell"
             VALUE "OriginalFilename", "NppAegis.dll"
             VALUE "ProductName",      "NppAegis"
-            VALUE "ProductVersion",   "1.1.0.0"
+            VALUE "ProductVersion",   "1.2.0.0"
         END
     END
     BLOCK "VarFileInfo"

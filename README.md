@@ -15,7 +15,7 @@ Designed to protect private notes, ideas, and everyday documents at rest (on dis
 - **What it does NOT cover:** `NppAegis` runs in-process inside Notepad++. While a document is **unlocked and open**, Scintilla keeps the plaintext in its own buffer on the standard Windows pageable heap. It does **not** protect against active malware on the host, keyloggers, RAM dumps, or hibernation files while unlocked, nor against Notepad++ plaintext backups if you leave them enabled. Also, if you overwrite a file that was previously saved in plaintext on disk, SSD wear-leveling, NTFS, or Windows Shadow Copies may retain old plaintext sectors (for sensitive notes, encrypt before saving to disk for the first time).
 - **Portable Key & Envelope Design (Why not DPAPI / TPM?):** Notes and exported private keys use portable passphrase/keyfile encryption (`Argon2id + XChaCha20-Poly1305`) instead of binding decryption to Windows DPAPI or a single machine's TPM, so reinstalling Windows, switching disks, or moving backups to another PC never strands your encrypted notes.
 - **No Cloud Version-History Protection:** Syncing encrypted files to cloud storage protects future file contents at rest, but old unencrypted revisions uploaded *before* initial encryption remain in your cloud provider's history until you purge them there.
-- **Audit Status:** While the underlying primitives come from established implementations (`Monocypher`, `PQClean ML-KEM-1024`, `FIPS 202`), **NppAegis** itself (the `AEGIS2`/`AEGIS1` envelope, hybrid key derivation glue, Base64/armor parser, Windows memory handling, and Notepad++ integration) has **not** undergone an independent third-party security audit. Automated CI tests and continuous `libFuzzer` + ASan/UBSan runs help catch bugs, but they do not replace a professional audit; security reviews and private reports via [SECURITY.md](SECURITY.md) are welcome.
+- **Audit Status:** While the underlying primitives come from established implementations (`Monocypher`, `PQClean ML-KEM-1024`, `FIPS 202`), **NppAegis** itself (the `AEGIS2`/`AEGIS1` envelope, hybrid key derivation glue, Base64/armor parser, Windows memory handling, `aegis-cli`, and Notepad++ integration) has **not** undergone an independent third-party security audit. Automated CI tests and continuous `libFuzzer` + ASan/UBSan runs help catch bugs, but they do not replace a professional audit; security reviews and private reports via [SECURITY.md](SECURITY.md) are welcome.
 
 ---
 
@@ -29,13 +29,17 @@ Designed to protect private notes, ideas, and everyday documents at rest (on dis
 - **Hybrid Post-Quantum Encryption:** `ML-KEM-1024` (NIST FIPS 203) + `X25519` combined with domain-separated `BLAKE2b-256` (`NppAegis-PQ-Hybrid-v2`). Exported private keys are encrypted at rest with `Argon2id` + `XChaCha20-Poly1305`.
 - **Any File Extension Supported:** `NppAegis` inspects the editor content for `-----BEGIN NPPAEGIS ENCRYPTED-----` rather than checking file extensions. You can name files `.txt`, `.aegis`, `.md`, or anything you like (**`.aegis`** is suggested if you want to quickly distinguish encrypted notes).
 - **Optional Compression (`miniz`, disabled by default):** Off by default (`compressLongText = false`) to avoid inadvertent CRIME-style size leakage on edited documents. When manually enabled, DEFLATE runs only if plaintext is `>= 5 MiB` and compressed output is smaller than the original (max document/decompression cap: `64 MiB`).
-- **Workflow Integration & Auto-Lock:**
+- **Workflow Integration, Read-Only Guard & Auto-Lock:**
   - Optional auto-prompt to decrypt when opening encrypted files (`NPPN_FILEOPENED` / `NPPN_BUFFERACTIVATED`).
+  - **Read-Only Guard on Locked Tabs:** Automatically marks tabs displaying `NPPAEGIS ENCRYPTED` blocks as Read-Only (`SCI_SETREADONLY`) to prevent accidental keystrokes from corrupting Base64 armor (automatically unlocked again after decrypting).
+  - **Drag & Drop:** Drop `.pub`, `.key`, or *keyfiles* directly onto *Encrypt / Decrypt* and *Post-Quantum Keys* dialogs (without saving `.key` paths to disk).
   - Automatic re-encryption on **Ctrl+S** and **Save All** using active tab session credentials (wiped on *Lock now*, tab close, auto-lock, or Notepad++ exit).
   - **Automatic Session Lock:** Automatically re-encrypts all open unlocked tabs and wipes session RAM credentials on **Windows Lock (`Win+L`)**, **System Suspend/Hibernate**, or **Inactivity timeout** (configurable in *Preferences*: `Off`, `5`, `15` [default], or `30` minutes).
+  - **Clipboard Hygiene:** Clears the active Windows clipboard after OK if it still holds the pasted password; sensitive copies (*Generator* / *Private key*) are excluded from Windows Clipboard History (`Win+V`) & cloud sync and auto-wiped after **30 seconds** (`"Copied (30s)"` button feedback).
   - Automatic save (`NPPM_SAVECURRENTFILE`) after encrypting a full document that already exists on disk.
   - Weak-password confirmation prompt when encrypting or creating a private key with a *Weak* (Red) password.
   - Explicit error dialogs if interactive re-encryption fails (e.g., document exceeds `64 MiB`).
+  - Hardware lane count (`1..4` Argon2id lanes) shown directly inside *Preferences*.
 - **CSPRNG Generator (`BCryptGenRandom`):**
   - Random passwords (`8–256` characters) with unbiased rejection sampling.
   - *Diceware*-style passphrases (`6–24` words, default `8` = 88 bits) using built-in **2,048-word** ASCII wordlists derived from BIP-39 in Spanish and English (exact 11 bits/word; `12` words = 132 bits) or any user-supplied `.txt` wordlist (capped safely at `100,000` words and `256` bytes/line without control characters).
@@ -96,6 +100,8 @@ All multi-byte integers are little-endian (`uint32_t`).
 7. `Preferences...`
 8. `About NppAegis...`
 
+> **Keyboard Shortcuts Tip:** No default hotkeys are hardcoded so `NppAegis` never conflicts with your existing Notepad++ or keyboard-layout shortcuts. You can assign custom shortcuts anytime in **Settings → Shortcut Mapper → Plugin commands** (e.g. binding **Lock now** to `Ctrl+Alt+L`).
+
 ## Installation (x64)
 - **Quick install:** Run [`install.bat`](install.bat) (auto-requests Administrator rights, copies `NppAegis.dll` to `C:\Program Files\Notepad++\plugins\NppAegis\NppAegis.dll`, and prints its SHA-256 hash; run `install.bat /uninstall` to remove).
 - **Manual install:** Copy `build/NppAegis.dll` to `C:\Program Files\Notepad++\plugins\NppAegis\NppAegis.dll` and restart Notepad++.
@@ -103,6 +109,27 @@ All multi-byte integers are little-endian (`uint32_t`).
 > **Important:** To prevent Notepad++ from writing temporary plaintext drafts to `%AppData%\Notepad++\backup\`, disable *Settings → Preferences → Backup → Enable session snapshot and periodic backup*. On first encryption, `NppAegis` checks `config.xml` and warns you if it is still enabled.
 
 > **OS Note:** The DLL targets the Win32 x64 ABI starting from Windows 7 (`_WIN32_WINNT=0x0601`), though running on a currently supported OS (Windows 10 / 11) is recommended.
+
+## Standalone CLI (`aegis-cli`, Windows & Linux)
+Need to encrypt any file type (images, archives, backups, keys) on Windows or Linux without Notepad++? Build `aegis` (`build/aegis.exe` on Windows, `build/aegis` on Linux) from the same repository (`cli/main.cpp`) with zero external dependencies:
+
+```bash
+make cli
+make test-cli
+```
+
+Common commands:
+- `aegis enc secret.txt` — Encrypts to binary `secret.txt.aegis` (prompts to securely shred original unless `--keep` or `--shred` is given; add `--armor` for Notepad++-compatible Base64 text, `-k keyfile`, `-p fast|standard|paranoid|ultra`, or `--pub recipient.pub` for hybrid PQ).
+- `aegis dec secret.txt.aegis` — Auto-detects binary vs ASCII armor (`AEGIS2` / `AEGIS1`) and decrypts (`--priv my.key` for hybrid PQ).
+- `aegis keygen -o alice` — Generates `alice.pub` and password-protected `alice.key` (`0600` on Linux).
+- `aegis gen --diceware --es --words 6` — Generates CSPRNG passwords (`--pwd`) or Diceware passphrases.
+- `aegis hash large.iso --algo sha3-256` — Streaming 64 KiB O(1)-RAM hash (`blake2b-256`, `blake2b-512`, `sha3-256`, `sha3-512`).
+- `aegis inspect secret.txt.aegis` — Inspects envelope version, mode, compression, keyfile requirement, and Argon2id parameters without a password.
+- **Bilingual CLI:** Automatically detects Spanish/English from OS/locale (`LANG`/`LC_ALL` or Windows UI language), overridable anytime with `--lang <es|en>` or `AEGIS_LANG=en|es`.
+
+> **Note on `--shred`:** `--shred` overwrites the original file with CSPRNG bytes and flushes before unlinking, but on SSDs/NVMe or Copy-on-Write filesystems (Btrfs/ZFS) hardware wear-leveling may retain old physical blocks.
+
+---
 
 ## Building, CI & Continuous Fuzzing
 Requirements:
@@ -112,11 +139,13 @@ Requirements:
 ```cmd
 set PATH=C:\w64devkit\bin;%PATH%
 make
+make cli
 make test
+make test-cli
 ```
 
 - **Local tests (`make test`):** Executes unit checks, Known Answer Tests (`SHA3-256`, `BLAKE2b-256`, `NppAegis-Sym-v2` domain separation, `ML-KEM-1024 + X25519` ciphertext binding), `AEGIS1` backward-compatibility checks, strict flag/bounds rejections, and a 10,000-iteration deterministic regression fuzz check.
-- **GitHub Actions CI ([`ci.yml`](.github/workflows/ci.yml)):** Rebuilds `NppAegis.dll` from source on `windows-latest`, runs `make test`, checks security binary flags & system DLL imports, and publishes SHA-256 checksums.
+- **GitHub Actions CI ([`ci.yml`](.github/workflows/ci.yml)):** Rebuilds `NppAegis.dll` and `aegis.exe` on `windows-latest` (`make test` + `make test-cli`), builds and tests the native Linux CLI (`make cli` + `make test-cli` on `ubuntu-latest`), checks security binary flags & system DLL imports, and publishes `NppAegis-win-x64.zip`, `aegis-cli-linux-x64.tar.gz`, and SHA-256 checksums.
 - **Continuous Fuzzing ([`fuzz.yml`](.github/workflows/fuzz.yml)):** Compiles [`tests/fuzz_parser.cpp`](tests/fuzz_parser.cpp) with Clang `libFuzzer` + AddressSanitizer/UBSan on Linux and runs millions of mutations across Base64, envelope headers, and armor key parsers on crypto pushes, PRs, and weekly schedules.
 
 ## Contributing, Security & Changelog

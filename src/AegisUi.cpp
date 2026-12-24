@@ -4,6 +4,7 @@
 #include "Resource.h"
 
 #include <commdlg.h>
+#include <shellapi.h>
 #include <algorithm>
 #include <cstring>
 #include <vector>
@@ -94,13 +95,13 @@ bool browseSaveFile(HWND hParent, const wchar_t *filter, const wchar_t *defaultE
     return false;
 }
 
-bool readFileBytes(const std::wstring &path, std::vector<uint8_t> &outBytes) {
+bool readFileBytes(const std::wstring &path, std::vector<uint8_t> &outBytes, uint64_t maxBytes = 64ULL * 1024ULL * 1024ULL) {
     outBytes.clear();
     HANDLE hFile = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (hFile == INVALID_HANDLE_VALUE) return false;
 
     LARGE_INTEGER sz{};
-    if (!GetFileSizeEx(hFile, &sz) || sz.QuadPart <= 0 || sz.QuadPart > 64 * 1024 * 1024) {
+    if (!GetFileSizeEx(hFile, &sz) || sz.QuadPart <= 0 || static_cast<uint64_t>(sz.QuadPart) > maxBytes) {
         CloseHandle(hFile);
         return false;
     }
@@ -213,6 +214,9 @@ void clearClipboardIfMatches(HWND hOwner, const std::string &secretUtf8) {
             GlobalUnlock(hData);
             std::string clipUtf8 = wideToUtf8(w);
             wipeWide(w);
+            while (!clipUtf8.empty() && (clipUtf8.back() == '\r' || clipUtf8.back() == '\n')) {
+                clipUtf8.pop_back();
+            }
             match = (clipUtf8 == secretUtf8);
             secureWipeString(clipUtf8);
         }
@@ -494,7 +498,7 @@ INT_PTR CALLBACK EncDecDlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam
             std::wstring keyPath;
             if (browseOpenFile(hDlg, L"Aegis Keys (*.pub;*.key;*.txt)\0*.pub;*.key;*.txt\0All Files (*.*)\0*.*\0", keyPath)) {
                 std::vector<uint8_t> bytes;
-                if (readFileBytes(keyPath, bytes)) {
+                if (readFileBytes(keyPath, bytes, 128u * 1024u)) {
                     std::string s(reinterpret_cast<const char *>(bytes.data()), bytes.size());
                     std::wstring wKey = utf8ToWide(s);
                     SetDlgItemTextW(hDlg, IDC_EDT_PQ_KEY, wKey.c_str());
@@ -638,6 +642,42 @@ INT_PTR CALLBACK EncDecDlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam
             return TRUE;
         }
         break;
+    }
+    case WM_DROPFILES: {
+        if (!st) break;
+        HDROP hDrop = reinterpret_cast<HDROP>(wParam);
+        wchar_t pathBuf[MAX_PATH]{};
+        if (DragQueryFileW(hDrop, 0, pathBuf, MAX_PATH) > 0) {
+            DWORD attrs = GetFileAttributesW(pathBuf);
+            if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+                std::wstring dropped(pathBuf);
+                int modeSel = static_cast<int>(SendDlgItemMessageW(hDlg, IDC_CBO_MODE, CB_GETCURSEL, 0, 0));
+                bool isHybrid = (modeSel == 1);
+                bool handledAsPqKey = false;
+                if (isHybrid) {
+                    const char *expectedHeader = st->isEncrypt
+                        ? "-----BEGIN NPPAEGIS PUBLIC KEY-----"
+                        : "-----BEGIN NPPAEGIS PRIVATE KEY-----";
+                    std::vector<uint8_t> bytes;
+                    if (readFileBytes(dropped, bytes, 128u * 1024u)) {
+                        std::string s(reinterpret_cast<const char *>(bytes.data()), bytes.size());
+                        if (s.find(expectedHeader) != std::string::npos) {
+                            std::wstring wKey = utf8ToWide(s);
+                            SetDlgItemTextW(hDlg, IDC_EDT_PQ_KEY, wKey.c_str());
+                            wipeWide(wKey);
+                            handledAsPqKey = true;
+                        }
+                        secureWipeString(s);
+                        secureWipeBytes(bytes);
+                    }
+                }
+                if (!handledAsPqKey) {
+                    SetDlgItemTextW(hDlg, IDC_EDT_KEYFILE, dropped.c_str());
+                }
+            }
+        }
+        DragFinish(hDrop);
+        return TRUE;
     }
     }
     return FALSE;
@@ -804,12 +844,15 @@ INT_PTR CALLBACK GeneratorDlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lPa
             if (!res.empty()) {
                 copyTextToClipboard(hDlg, res, true);
                 secureWipeString(res);
+                SetDlgItemTextW(hDlg, IDC_BTN_COPY, tr(lang, StrId::BtnCopied30s));
+                SetTimer(hDlg, 99, 1500, nullptr);
             }
             return TRUE;
         }
         if (id == IDC_BTN_INSERT) {
             std::string res = getDlgTextUtf8(hDlg, IDC_EDT_RESULT);
             if (!res.empty() && st->insertCb && *st->insertCb) {
+                KillTimer(hDlg, 99);
                 (*st->insertCb)(res);
                 secureWipeString(res);
                 wipeEditControl(hDlg, IDC_EDT_RESULT);
@@ -818,8 +861,17 @@ INT_PTR CALLBACK GeneratorDlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lPa
             return TRUE;
         }
         if (id == IDCANCEL) {
+            KillTimer(hDlg, 99);
             wipeEditControl(hDlg, IDC_EDT_RESULT);
             EndDialog(hDlg, IDCANCEL);
+            return TRUE;
+        }
+        break;
+    }
+    case WM_TIMER: {
+        if (wParam == 99 && st) {
+            KillTimer(hDlg, 99);
+            SetDlgItemTextW(hDlg, IDC_BTN_COPY, tr(st->cfg->language, StrId::BtnCopy));
             return TRUE;
         }
         break;
@@ -971,6 +1023,8 @@ INT_PTR CALLBACK KeyMgrDlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam
             if (!s.empty()) {
                 copyTextToClipboard(hDlg, s, true);
                 secureWipeString(s);
+                SetDlgItemTextW(hDlg, IDC_BTN_COPY_PRIV, tr(lang, StrId::BtnCopied30s));
+                SetTimer(hDlg, 99, 1500, nullptr);
             }
             return TRUE;
         }
@@ -996,12 +1050,33 @@ INT_PTR CALLBACK KeyMgrDlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam
             return TRUE;
         }
         if (id == IDCANCEL) {
+            KillTimer(hDlg, 99);
             wipeEditControl(hDlg, IDC_EDT_PASSWORD);
             wipeEditControl(hDlg, IDC_EDT_PRIVKEY);
             EndDialog(hDlg, IDCANCEL);
             return TRUE;
         }
         break;
+    }
+    case WM_TIMER: {
+        if (wParam == 99 && st) {
+            KillTimer(hDlg, 99);
+            SetDlgItemTextW(hDlg, IDC_BTN_COPY_PRIV, tr(st->cfg->language, StrId::BtnCopy));
+            return TRUE;
+        }
+        break;
+    }
+    case WM_DROPFILES: {
+        HDROP hDrop = reinterpret_cast<HDROP>(wParam);
+        wchar_t pathBuf[MAX_PATH]{};
+        if (DragQueryFileW(hDrop, 0, pathBuf, MAX_PATH) > 0) {
+            DWORD attrs = GetFileAttributesW(pathBuf);
+            if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+                SetDlgItemTextW(hDlg, IDC_EDT_KEYFILE, pathBuf);
+            }
+        }
+        DragFinish(hDrop);
+        return TRUE;
     }
     }
     return FALSE;
@@ -1100,6 +1175,9 @@ INT_PTR CALLBACK PrefDlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam) 
         SetDlgItemTextW(hDlg, IDC_CHK_PURGE_UNDO, tr(lang, StrId::ChkPurgeUndo));
         SetDlgItemTextW(hDlg, IDC_CHK_AUTO_DECRYPT, tr(lang, StrId::ChkAutoDecryptOnOpen));
         SetDlgItemTextW(hDlg, IDC_CHK_BACKUP_WARN, tr(lang, StrId::ChkShowBackupWarn));
+        wchar_t hwBuf[128]{};
+        wsprintfW(hwBuf, tr(lang, StrId::LblHwLanesFmt), static_cast<unsigned>(detectOptimalArgonLanes()));
+        SetDlgItemTextW(hDlg, IDC_LBL_HW_LANES, hwBuf);
         SetDlgItemTextW(hDlg, IDC_LBL_BACKUP_TIP, tr(lang, StrId::LblBackupTip));
         SetDlgItemTextW(hDlg, IDOK, tr(lang, StrId::BtnOk));
         SetDlgItemTextW(hDlg, IDCANCEL, tr(lang, StrId::BtnCancel));

@@ -27,6 +27,7 @@ constexpr LangEntry TABLE[] = {
     { L"Cerrar",                        L"Close" },
     { L"Examinar...",                   L"Browse..." },
     { L"Copiar",                        L"Copy" },
+    { L"Copiado (30s)",                 L"Copied (30s)" },
     { L"Insertar en editor",            L"Insert into editor" },
     { L"Generar",                       L"Generate" },
     { L"Generar...",                    L"Generate..." },
@@ -101,16 +102,18 @@ constexpr LangEntry TABLE[] = {
     { L"Mostrar aviso de seguridad sobre respaldo peri\u00f3dico de Notepad++", L"Show Notepad++ periodic backup security warning" },
     { L"Consejo de seguridad: Notepad++ guarda borradores sin cifrar si 'Instant\u00e1nea de sesi\u00f3n y respaldo peri\u00f3dico' est\u00e1 activo en Configuraci\u00f3n -> Preferencias -> Respaldo.",
       L"Security tip: Notepad++ saves unencrypted drafts if 'Session snapshot and periodic backup' is enabled in Settings -> Preferences -> Backup." },
+    { L"Hardware detectado: %u carril(es) Argon2id",
+      L"Detected hardware: %u Argon2id lane(s)" },
 
     // About
     { L"Acerca de NppAegis",            L"About NppAegis" },
-    { L"NppAegis 1.1.0 (x64)\r\n"
+    { L"NppAegis 1.2.0 (x64)\r\n"
       L"Cifrado poscu\u00e1ntico moderno para Notepad++\r\n\r\n"
       L"Criptograf\u00eda: Argon2id + XChaCha20-Poly1305 + ML-KEM-1024 (FIPS 203) + X25519 + BLAKE2b + SHA-3\r\n"
       L"Generador CSPRNG: Windows BCryptGenRandom\r\n\r\n"
       L"Creado por: Kenny Waddell\r\n"
       L"GitHub: https://github.com/KennyWaddell",
-      L"NppAegis 1.1.0 (x64)\r\n"
+      L"NppAegis 1.2.0 (x64)\r\n"
       L"Modern post-quantum encryption for Notepad++\r\n\r\n"
       L"Cryptography: Argon2id + XChaCha20-Poly1305 + ML-KEM-1024 (FIPS 203) + X25519 + BLAKE2b + SHA-3\r\n"
       L"CSPRNG Generator: Windows BCryptGenRandom\r\n\r\n"

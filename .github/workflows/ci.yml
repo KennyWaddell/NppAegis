@@ -1,4 +1,4 @@
-name: Build & Test (Windows x64)
+name: Build & Test (Windows x64 & Linux CLI)
 
 on:
   push:
@@ -29,33 +29,49 @@ jobs:
             mingw-w64-x86_64-gcc
             make
 
-      - name: Build NppAegis.dll
+      - name: Build NppAegis.dll & aegis.exe
         run: |
           make clean
           make all
+          make cli
 
-      - name: Run unit, KAT & regression tests
-        run: make test
+      - name: Run unit, KAT, regression & CLI tests
+        run: |
+          make test
+          make test-cli
 
-      - name: Verify binary hardening & system imports
+      - name: Verify binary hardening, system imports & package zip
         run: |
           set -euo pipefail
-          OBJDUMP_OUT="$(LC_ALL=C objdump -p build/NppAegis.dll)"
-          echo "$OBJDUMP_OUT" | grep -E "DLL Name:|DllCharacteristics"
-          DLL_CHARS="$(echo "$OBJDUMP_OUT" | awk '/DllCharacteristics/{print tolower($2)}')"
-          if [[ "$DLL_CHARS" != "00000160" ]]; then
-            echo "ERROR: Expected DllCharacteristics=00000160 (ASLR+HEVA+NX), got '$DLL_CHARS'"
-            exit 1
-          fi
-          while IFS= read -r dll; do
-            [[ -z "$dll" ]] && continue
-            dll_lc="$(echo "$dll" | tr '[:upper:]' '[:lower:]')"
-            if [[ ! "$dll_lc" =~ ^(bcrypt|comdlg32|gdi32|kernel32|msvcrt|user32|wtsapi32|api-ms-win-crt-[a-z0-9-]+)\.dll$ ]]; then
-              echo "ERROR: Unexpected non-system DLL import: $dll"
+          check_pe() {
+            local bin="$1"
+            local out
+            out="$(LC_ALL=C objdump -p "$bin")"
+            echo "=== $bin ==="
+            echo "$out" | grep -E "DLL Name:|DllCharacteristics"
+            local chars
+            chars="$(echo "$out" | awk '/DllCharacteristics/{print tolower($2)}')"
+            if [[ "$chars" != "00000160" ]]; then
+              echo "ERROR: $bin expected DllCharacteristics=00000160 (ASLR+HEVA+NX), got '$chars'"
               exit 1
             fi
-          done < <(echo "$OBJDUMP_OUT" | awk '/DLL Name:/{print $3}')
+            while IFS= read -r dll; do
+              [[ -z "$dll" ]] && continue
+              local dll_lc
+              dll_lc="$(echo "$dll" | tr '[:upper:]' '[:lower:]')"
+              if [[ ! "$dll_lc" =~ ^(bcrypt|comdlg32|gdi32|kernel32|msvcrt|shell32|user32|wtsapi32|api-ms-win-crt-[a-z0-9-]+)\.dll$ ]]; then
+                echo "ERROR: $bin unexpected non-system DLL import: $dll"
+                exit 1
+              fi
+            done < <(echo "$out" | awk '/DLL Name:/{print $3}')
+          }
+          check_pe build/NppAegis.dll
+          check_pe build/aegis.exe
           sha256sum build/NppAegis.dll | tee build/NppAegis.dll.sha256
+          sha256sum build/aegis.exe | tee build/aegis.exe.sha256
+          mkdir -p build/pkg
+          cp build/NppAegis.dll build/NppAegis.dll.sha256 build/aegis.exe build/aegis.exe.sha256 install.bat LICENSE CHANGELOG.md README.md README.es.md build/pkg/
+          powershell -NoProfile -Command "Compress-Archive -Path 'build/pkg/*' -DestinationPath 'build/NppAegis-win-x64.zip' -Force"
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v7
@@ -64,7 +80,32 @@ jobs:
           path: |
             build/NppAegis.dll
             build/NppAegis.dll.sha256
-            install.bat
-            LICENSE
-            README.md
-            README.es.md
+            build/aegis.exe
+            build/aegis.exe.sha256
+            build/NppAegis-win-x64.zip
+
+  build-cli-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y g++ make
+
+      - name: Build & test aegis-cli (Linux x64)
+        run: |
+          make clean
+          make cli
+          make test-cli
+          sha256sum build/aegis | tee build/aegis.sha256
+          tar -czf build/aegis-cli-linux-x64.tar.gz -C build aegis aegis.sha256
+
+      - name: Upload Linux CLI artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: aegis-cli-linux-x64
+          path: |
+            build/aegis
+            build/aegis.sha256
+            build/aegis-cli-linux-x64.tar.gz

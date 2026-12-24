@@ -26,6 +26,7 @@ enum class StrId : uint16_t {
     BtnClose,
     BtnBrowse,
     BtnCopy,
+    BtnCopied30s,
     BtnInsert,
     BtnGenerate,
     BtnGenInline,
@@ -99,6 +100,7 @@ enum class StrId : uint16_t {
     ChkAutoDecryptOnOpen,
     ChkShowBackupWarn,
     LblBackupTip,
+    LblHwLanesFmt,
 
     // About
     TitleAbout,

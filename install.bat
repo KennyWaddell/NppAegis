@@ -23,11 +23,14 @@ net session >nul 2>&1
 if %errorlevel% neq 0 (
     echo [NppAegis] Requesting Administrator permissions to install into "%NPP_BASE%"...
     set "__AEGIS_BAT=%~f0"
-    set "__AEGIS_ARG=%~1"
+    set "__AEGIS_ARG1=%~1"
+    set "__AEGIS_ARG2=%~2"
     if "%~1"=="" (
         powershell -NoProfile -Command "Start-Process -FilePath $env:__AEGIS_BAT -Verb RunAs"
+    ) else if "%~2"=="" (
+        powershell -NoProfile -Command "Start-Process -FilePath $env:__AEGIS_BAT -ArgumentList $env:__AEGIS_ARG1 -Verb RunAs"
     ) else (
-        powershell -NoProfile -Command "Start-Process -FilePath $env:__AEGIS_BAT -ArgumentList $env:__AEGIS_ARG -Verb RunAs"
+        powershell -NoProfile -Command "Start-Process -FilePath $env:__AEGIS_BAT -ArgumentList @($env:__AEGIS_ARG1, $env:__AEGIS_ARG2) -Verb RunAs"
     )
     exit /b %errorlevel%
 )

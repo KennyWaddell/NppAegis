@@ -36,7 +36,8 @@ void loadConfig(const std::wstring &configDir, AegisConfig &cfg) {
     cfg.autoDecryptOnOpen = GetPrivateProfileIntW(L"Security", L"AutoDecryptOnOpen", 1, ini.c_str()) != 0;
     cfg.showBackupWarning = GetPrivateProfileIntW(L"Security", L"ShowBackupWarning", 1, ini.c_str()) != 0;
     cfg.showSaveEncryptNotice = GetPrivateProfileIntW(L"Security", L"ShowSaveEncryptNotice", 1, ini.c_str()) != 0;
-    cfg.autoLockMinutes = GetPrivateProfileIntW(L"Security", L"AutoLockMinutes", 15, ini.c_str());
+    uint32_t rawLock = GetPrivateProfileIntW(L"Security", L"AutoLockMinutes", 15, ini.c_str());
+    cfg.autoLockMinutes = (rawLock <= 120u) ? rawLock : 15u;
 
     wchar_t wlBuf[MAX_PATH]{};
     GetPrivateProfileStringW(L"Generator", L"CustomWordlist", L"", wlBuf, MAX_PATH, ini.c_str());

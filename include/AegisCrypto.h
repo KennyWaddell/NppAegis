@@ -184,6 +184,54 @@ CryptoStatus importPrivateKeyArmorWithDigest(
 // Fast password strength estimator (microseconds, zero heavy allocations).
 PasswordStrength estimatePasswordStrength(const std::string &passwordUtf8);
 
+// Raw binary & auto-detect (binary AEGIS1/AEGIS2 or ASCII armor) APIs for CLI / file encryption.
+EnvelopeInfo inspectEnvelopeBytes(const std::vector<uint8_t> &raw);
+EnvelopeInfo inspectInput(const std::string &data);
+
+CryptoStatus encryptPasswordRawWithDigest(
+    const uint8_t *plaintext,
+    size_t plaintextLen,
+    const std::string &passwordUtf8,
+    const KeyfileDigest *keyfile,
+    ArgonProfile profile,
+    bool enableCompression,
+    std::vector<uint8_t> &outRaw
+);
+
+CryptoStatus decryptPasswordRawWithDigest(
+    const std::vector<uint8_t> &raw,
+    const std::string &passwordUtf8,
+    const KeyfileDigest *keyfile,
+    std::vector<uint8_t> &outPlaintext
+);
+
+CryptoStatus decryptAnyPasswordWithDigest(
+    const std::string &data,
+    const std::string &passwordUtf8,
+    const KeyfileDigest *keyfile,
+    std::vector<uint8_t> &outPlaintext
+);
+
+CryptoStatus encryptHybridRaw(
+    const uint8_t *plaintext,
+    size_t plaintextLen,
+    const HybridPublicKey &recipientPub,
+    bool enableCompression,
+    std::vector<uint8_t> &outRaw
+);
+
+CryptoStatus decryptHybridRaw(
+    const std::vector<uint8_t> &raw,
+    const HybridKeypair &recipientPair,
+    std::vector<uint8_t> &outPlaintext
+);
+
+CryptoStatus decryptAnyHybrid(
+    const std::string &data,
+    const HybridKeypair &recipientPair,
+    std::vector<uint8_t> &outPlaintext
+);
+
 // Modern cryptographic hashes (hex output).
 enum class HashAlgorithm : uint8_t {
     Blake2b_256 = 0,
@@ -193,5 +241,21 @@ enum class HashAlgorithm : uint8_t {
 };
 
 std::string computeHashHex(const uint8_t *data, size_t len, HashAlgorithm algo);
+
+// Streaming O(1)-RAM cryptographic hash helper.
+class HashStream {
+public:
+    explicit HashStream(HashAlgorithm algo);
+    ~HashStream();
+    HashStream(const HashStream &) = delete;
+    HashStream &operator=(const HashStream &) = delete;
+
+    void update(const uint8_t *data, size_t len);
+    std::string finalizeHex();
+
+private:
+    struct Impl;
+    Impl *impl_ = nullptr;
+};
 
 } // namespace aegis

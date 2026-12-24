@@ -80,3 +80,4 @@
 #define IDC_CHK_AUTO_DECRYPT    1405
 #define IDC_LBL_AUTOLOCK        1406
 #define IDC_CBO_AUTOLOCK        1407
+#define IDC_LBL_HW_LANES        1408

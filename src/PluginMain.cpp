@@ -67,7 +67,7 @@ bool getTargetText(HWND hSci, bool &outHasSelection, std::string &outText) {
     if (selEnd > selStart) {
         outHasSelection = true;
         Sci_Position len = static_cast<Sci_Position>(SendMessageW(hSci, SCI_GETSELTEXT, 0, 0));
-        if (len <= 0) {
+        if (len <= 0 || static_cast<size_t>(len) > 128u * 1024u * 1024u) {
             return false;
         }
         std::vector<char> buf(static_cast<size_t>(len) + 2, '\0');
@@ -190,8 +190,8 @@ aegis::CryptoStatus encryptWithSessionCreds(
 }
 
 void saveCurrentIfExistsOnDisk() {
-    wchar_t fullPath[MAX_PATH]{};
-    SendMessageW(g_nppData._nppHandle, NPPM_GETFULLCURRENTPATH, MAX_PATH, reinterpret_cast<LPARAM>(fullPath));
+    wchar_t fullPath[1024]{};
+    SendMessageW(g_nppData._nppHandle, NPPM_GETFULLCURRENTPATH, 1024, reinterpret_cast<LPARAM>(fullPath));
     if (fullPath[0] != L'\0' && GetFileAttributesW(fullPath) != INVALID_FILE_ATTRIBUTES) {
         SendMessageW(g_nppData._nppHandle, NPPM_SAVECURRENTFILE, 0, 0);
     }
@@ -217,16 +217,19 @@ void cmdEncrypt() {
 
     std::string armor;
     bool purgeUndo = g_cfg.purgeUndoAfterEncrypt;
-    aegis::SessionCredentials creds;
-    if (aegis::showEncryptDialog(g_hInst, g_nppData._nppHandle, g_cfg, g_configDir, plain, armor, purgeUndo, &creds)) {
+    if (aegis::showEncryptDialog(g_hInst, g_nppData._nppHandle, g_cfg, g_configDir, plain, armor, purgeUndo, nullptr)) {
         replaceTargetText(hSci, hasSel, armor, purgeUndo);
+        aegis::secureWipeString(armor);
         if (!hasSel) {
             uptr_t curBuf = static_cast<uptr_t>(SendMessageW(g_nppData._nppHandle, NPPM_GETCURRENTBUFFERID, 0, 0));
-            g_bufferCreds[curBuf] = std::move(creds);
+            auto prevIt = g_bufferCreds.find(curBuf);
+            if (prevIt != g_bufferCreds.end()) {
+                prevIt->second.wipe();
+                g_bufferCreds.erase(prevIt);
+            }
             setSciReadOnly(hSci, true);
             saveCurrentIfExistsOnDisk();
         }
-        creds.wipe();
     }
     aegis::secureWipeString(plain);
 }
@@ -544,7 +547,8 @@ void tryAutoDecryptActiveBuffer(uptr_t bufferId) {
 
     g_inAutoDecrypt = true;
     std::string docText;
-    if (readFullDocument(hSci, docText) && docText.size() >= 64 && docText.size() <= 64u * 1024u * 1024u) {
+    // A 64 MiB encrypted binary envelope expands to ~88 MiB in Base64 + CRLF armor
+    if (readFullDocument(hSci, docText) && docText.size() >= 64 && docText.size() <= 96u * 1024u * 1024u) {
         if (aegis::inspectArmored(docText).valid) {
             bool unlocked = false;
             if (g_cfg.autoDecryptOnOpen) {
@@ -581,8 +585,8 @@ extern "C" BOOL APIENTRY DllMain(HANDLE hModule, DWORD reason, LPVOID) {
 
 extern "C" __declspec(dllexport) void setInfo(NppData notpadPlusData) {
     g_nppData = notpadPlusData;
-    wchar_t cfgBuf[MAX_PATH]{};
-    SendMessageW(g_nppData._nppHandle, NPPM_GETPLUGINSCONFIGDIR, MAX_PATH, reinterpret_cast<LPARAM>(cfgBuf));
+    wchar_t cfgBuf[1024]{};
+    SendMessageW(g_nppData._nppHandle, NPPM_GETPLUGINSCONFIGDIR, 1024, reinterpret_cast<LPARAM>(cfgBuf));
     g_configDir = cfgBuf;
     aegis::loadConfig(g_configDir, g_cfg);
     refreshMenuLabels();
@@ -649,6 +653,7 @@ extern "C" __declspec(dllexport) void beNotified(SCNotification *notifyCode) {
         readFullDocument(hSci, docText);
 
         if (!docText.empty() && !aegis::inspectArmored(docText).valid) {
+            ModalScope modalGuard;
             bool shouldEncrypt = true;
             if (g_cfg.showSaveEncryptNotice) {
                 int ans = MessageBoxW(
@@ -674,7 +679,10 @@ extern "C" __declspec(dllexport) void beNotified(SCNotification *notifyCode) {
 
                 if (cst == aegis::CryptoStatus::Ok) {
                     replaceTargetText(hSci, false, armor, g_cfg.purgeUndoAfterEncrypt);
+                    aegis::secureWipeString(armor);
                     setSciReadOnly(hSci, true);
+                    credIt->second.wipe();
+                    g_bufferCreds.erase(credIt);
                 } else {
                     MessageBoxW(
                         g_nppData._nppHandle,
