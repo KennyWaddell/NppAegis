@@ -10,7 +10,7 @@ ifeq ($(OS),Windows_NT)
     CLI_LIBS    = -lbcrypt -lkernel32 -lshell32
 else
     CLI_TARGET  = build/aegis
-    WIN_DEFS    =
+    WIN_DEFS    = -D_POSIX_C_SOURCE=200809L
     CLI_LDFLAGS = -s
     CLI_LIBS    =
 endif

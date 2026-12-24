@@ -11,6 +11,14 @@ cleanup() {
 }
 trap cleanup EXIT
 
+files_equal() {
+    if command -v cmp >/dev/null 2>&1; then
+        command cmp -s "$1" "$2"
+    else
+        [ "$(sha256sum "$1" | awk '{print $1}')" = "$(sha256sum "$2" | awk '{print $1}')" ]
+    fi
+}
+
 pass() {
     printf "[PASS] %s\n" "$1"
 }
@@ -58,7 +66,7 @@ set -e
 [ "$RC" -eq 1 ] || fail "overwrite guard should fail without -f"
 
 printf "MiClaveSegura#2026!\n" | "$BIN" dec "$TMPDIR/secret.txt.aegis" -o "$TMPDIR/dec.txt" --password-stdin
-cmp -s "$TMPDIR/secret.txt" "$TMPDIR/dec.txt" || fail "binary roundtrip mismatch"
+files_equal "$TMPDIR/secret.txt" "$TMPDIR/dec.txt" || fail "binary roundtrip mismatch"
 
 # Wrong password must return exit code 2
 set +e
@@ -74,7 +82,7 @@ printf "MiClaveArmor#2026!\n" | "$BIN" enc "$TMPDIR/long.txt" -o "$TMPDIR/long.a
 grep -q "BEGIN NPPAEGIS ENCRYPTED" "$TMPDIR/long.armor.txt" || fail "armor header missing"
 "$BIN" --lang es inspect "$TMPDIR/long.armor.txt" | grep -q "ASCII Armor" || fail "inspect armor"
 printf "MiClaveArmor#2026!\n" | "$BIN" dec "$TMPDIR/long.armor.txt" -o "$TMPDIR/long.dec.txt" --password-stdin
-cmp -s "$TMPDIR/long.txt" "$TMPDIR/long.dec.txt" || fail "armor roundtrip mismatch"
+files_equal "$TMPDIR/long.txt" "$TMPDIR/long.dec.txt" || fail "armor roundtrip mismatch"
 pass "armored roundtrip"
 
 # 6. Keyfile support (-k)
@@ -86,7 +94,7 @@ RC=$?
 set -e
 [ "$RC" -eq 2 ] || fail "missing keyfile should exit 2 (got $RC)"
 printf "ClaveConKeyfile#2026!\n" | "$BIN" dec "$TMPDIR/kf.aegis" -k "$TMPDIR/my.kf" -o "$TMPDIR/kf.dec.txt" --password-stdin
-cmp -s "$TMPDIR/secret.txt" "$TMPDIR/kf.dec.txt" || fail "keyfile roundtrip mismatch"
+files_equal "$TMPDIR/secret.txt" "$TMPDIR/kf.dec.txt" || fail "keyfile roundtrip mismatch"
 pass "keyfile binding"
 
 # 7. Hybrid PQ Keygen + Encrypt (binary & armor) + Decrypt
@@ -96,11 +104,11 @@ printf "ClavePrivadaPQ#2026!\n" | "$BIN" keygen -o "$TMPDIR/alice" -p fast --pas
 "$BIN" enc "$TMPDIR/secret.txt" --pub "$TMPDIR/alice.pub" -o "$TMPDIR/pq.aegis" --keep
 "$BIN" inspect "$TMPDIR/pq.aegis" | grep -q "ML-KEM-1024" || fail "inspect hybrid"
 printf "ClavePrivadaPQ#2026!\n" | "$BIN" dec "$TMPDIR/pq.aegis" --priv "$TMPDIR/alice.key" -o "$TMPDIR/pq.dec.txt" --password-stdin
-cmp -s "$TMPDIR/secret.txt" "$TMPDIR/pq.dec.txt" || fail "hybrid binary roundtrip mismatch"
+files_equal "$TMPDIR/secret.txt" "$TMPDIR/pq.dec.txt" || fail "hybrid binary roundtrip mismatch"
 
 "$BIN" enc "$TMPDIR/secret.txt" --pub "$TMPDIR/alice.pub" --armor -o "$TMPDIR/pq.armor.txt" --keep
 printf "ClavePrivadaPQ#2026!\n" | "$BIN" dec "$TMPDIR/pq.armor.txt" --priv "$TMPDIR/alice.key" -o "$TMPDIR/pq.armor.dec.txt" --password-stdin
-cmp -s "$TMPDIR/secret.txt" "$TMPDIR/pq.armor.dec.txt" || fail "hybrid armor roundtrip mismatch"
+files_equal "$TMPDIR/secret.txt" "$TMPDIR/pq.armor.dec.txt" || fail "hybrid armor roundtrip mismatch"
 pass "hybrid ML-KEM-1024 + X25519 keygen and roundtrip"
 
 # 8. --shred removes original
@@ -114,12 +122,12 @@ pass "--shred deletes original after verified encryption"
 : > "$TMPDIR/empty.txt"
 printf "EmptyPass#2026!\n" | "$BIN" enc "$TMPDIR/empty.txt" -p fast --keep --password-stdin
 printf "EmptyPass#2026!\n" | "$BIN" dec "$TMPDIR/empty.txt.aegis" -o "$TMPDIR/empty.dec.txt" --password-stdin
-cmp -s "$TMPDIR/empty.txt" "$TMPDIR/empty.dec.txt" || fail "0-byte roundtrip mismatch"
+files_equal "$TMPDIR/empty.txt" "$TMPDIR/empty.dec.txt" || fail "0-byte roundtrip mismatch"
 
 printf "texto con espacios\n" > "$TMPDIR/mi archivo con espacios.txt"
 printf "SpacePass#2026!\n" | "$BIN" enc "$TMPDIR/mi archivo con espacios.txt" -p fast --keep --password-stdin
 printf "SpacePass#2026!\n" | "$BIN" dec "$TMPDIR/mi archivo con espacios.txt.aegis" -o "$TMPDIR/mi descifrado.txt" --password-stdin
-cmp -s "$TMPDIR/mi archivo con espacios.txt" "$TMPDIR/mi descifrado.txt" || fail "space path roundtrip mismatch"
+files_equal "$TMPDIR/mi archivo con espacios.txt" "$TMPDIR/mi descifrado.txt" || fail "space path roundtrip mismatch"
 
 expect_fail() {
     set +e
